@@ -118,19 +118,41 @@
     params$bootstrap_type <- "No"
     params$subsample <- NULL
 
+    perm <- local({
+      has_seed <- exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+      if (has_seed) {
+        old_seed <- get(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+      }
+      on.exit({
+        if (has_seed) {
+          assign(".Random.seed", old_seed, envir = .GlobalEnv)
+        } else if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) {
+          rm(".Random.seed", envir = .GlobalEnv)
+        }
+      }, add = TRUE)
+      set.seed(as.integer(if (!is.null(params$random_seed)) params$random_seed else 123L))
+      sample.int(nrow(X))
+    })
+    X_fit <- X[perm, , drop = FALSE]
+    y_fit <- as.numeric(data$y)[perm]
+    base_fit <- base_vec[perm]
+    v_fit <- if (!is.null(data$quadrature_weight)) data$quadrature_weight[perm] else NULL
+    delta_fit <- if (!is.null(data$dummy_intensity)) data$dummy_intensity[perm] else NULL
+    A_fit <- if (!is.null(data$interaction_integral)) data$interaction_integral[perm] else NULL
+
     py_objective <- .make_obj(
       engine = "catboost",
       objective = objective,
-      v = data$quadrature_weight,
-      delta = data$dummy_intensity,
-      A = data$interaction_integral,
-      init_eta = as.numeric(base_vec)
+      v = v_fit,
+      delta = delta_fit,
+      A = A_fit,
+      init_eta = as.numeric(base_fit)
     )
 
     train_pool <- catboost$Pool(
-      data = X,
-      label = as.numeric(data$y),
-      baseline = if (bl$has_nonzero) base_vec else NULL,
+      data = X_fit,
+      label = y_fit,
+      baseline = if (bl$has_nonzero) base_fit else NULL,
       cat_features = params$cat_features
     )
   } else {

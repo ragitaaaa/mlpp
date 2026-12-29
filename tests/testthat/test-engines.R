@@ -328,3 +328,55 @@ test_that("CatBoost iterative objectives match full-vector normalization across 
   expect_true(all(is.finite(p_cb_il)))
   expect_gt(stats::cor(p_cb_il, dat_big_log$X$x), 0.5)
 })
+
+test_that("CatBoost iterative objectives with categorical features avoid CTR row-order leakage and preserve RNG", {
+  skip_if_not_installed("spatstat.random")
+  skip_if_no_python("catboost")
+
+  set.seed(101)
+  W <- spatstat.geom::owin(c(0, 1000), c(0, 500))
+  cov_z1 <- spatstat.geom::as.im(function(x, y) (x - 500) / 300, W = W)
+  cov_c1 <- cut(
+    spatstat.geom::as.im(function(x, y) x, W = W),
+    breaks = c(-1, 333, 667, 1001),
+    labels = c("A", "B", "C")
+  )
+  pp <- spatstat.random::rpoispp(
+    function(x, y) (1000 / 500000) * exp(0.6 * (x - 500) / 300),
+    win = W
+  )
+  n_ev <- spatstat.geom::npoints(pp)
+
+  for (obj_nm in c("iterative_poisson", "iterative_logistic")) {
+    dat <- prepare_mlpp(pp, covariates = list(z1 = cov_z1, c1 = cov_c1), nd = 25L, objective = obj_nm)
+    dat$interaction_integral <- rep(0.0, length(dat$y))
+    # Confirm fixture is event-first (worst case for has_time = TRUE CTR leakage)
+    expect_equal(dat$y[seq_len(n_ev)], rep(1L, n_ev))
+
+    set.seed(777)
+    seed_before <- get(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+    m <- fit_gbpp(
+      dat,
+      engine = "catboost",
+      objective = obj_nm,
+      n_trees = 25L,
+      learning_rate = 0.05,
+      max_depth = 3L,
+      random_seed = 42L
+    )
+    expect_identical(get(".Random.seed", envir = .GlobalEnv, inherits = FALSE), seed_before)
+
+    p_link <- predict(m, dat$X, type = "link")
+    p_int <- predict(m, dat$X, type = "intensity")
+    expect_gt(stats::cor(p_link, dat$X$z1), 0.7, label = obj_nm)
+    if (obj_nm == "iterative_poisson") {
+      rel_cal <- abs(sum(dat$quadrature_weight * p_int) - n_ev) / n_ev
+      expect_lt(rel_cal, 0.15, label = obj_nm)
+    } else {
+      d_bt <- prepare_mlpp(pp, covariates = list(z1 = cov_z1, c1 = cov_c1), nd = 25L, objective = "poisson")
+      p_bt <- predict(m, d_bt$X, type = "intensity")
+      rel_cal <- abs(sum(d_bt$quadrature_weight * p_bt) - n_ev) / n_ev
+      expect_lt(rel_cal, 0.15, label = obj_nm)
+    }
+  }
+})
