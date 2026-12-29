@@ -1,10 +1,10 @@
 # mlpp: Machine Learning for Point Processes on Planar and Linear Network Domains
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/ragitaaaa/mlpp/blob/main/LICENSE)
 [![R-CMD-check](https://github.com/ragitaaaa/mlpp/actions/workflows/R-CMD-check.yaml/badge.svg)](https://github.com/ragitaaaa/mlpp/actions/workflows/R-CMD-check.yaml)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)
 
-`mlpp` is an R package for fitting machine learning models—currently featuring gradient boosted decision trees (`fit_gbpp()`)—to spatial point process data. It integrates spatial point process methodology with gradient boosting backends (**LightGBM**, **CatBoost**, and **XGBoost**) via `reticulate`.
+`mlpp` is an R package for fitting machine learning models—currently featuring gradient boosted decision trees (`fit_gbpp()`)—to spatial point process intensity functions. It integrates spatial point process methodology with gradient boosting backends (**LightGBM**, **CatBoost**, and **XGBoost**) via `reticulate`.
 
 The package supports both planar Euclidean windows ($W \subset \mathbb{R}^2$) and linear networks ($\mathcal{L} \subset \mathbb{R}^2$, such as street or river networks), alongside stochastic thinning spatial cross-validation, TreeSHAP model explanations, and session-safe model serialization.
 
@@ -21,7 +21,7 @@ The package supports both planar Euclidean windows ($W \subset \mathbb{R}^2$) an
   - [Workflow 1: Planar Point Processes](#workflow-1-planar-point-processes)
   - [Workflow 2: Linear Road Networks](#workflow-2-linear-road-networks)
   - [Workflow 3: Spatial Cross-Validation via Stochastic Thinning](#workflow-3-spatial-cross-validation-via-stochastic-thinning)
-  - [Workflow 4: Model Interpretability (TreeSHAP & Partial Dependence)](#workflow-4-model-interpretability-treeshap--partial-dependence)
+  - [Workflow 4: Model Interpretability (TreeSHAP Dependence)](#workflow-4-model-interpretability-treeshap-dependence)
 - [API Reference Summary](#api-reference-summary)
 - [References](#references)
 - [License](#license)
@@ -30,8 +30,8 @@ The package supports both planar Euclidean windows ($W \subset \mathbb{R}^2$) an
 
 ## Key Features
 
-- **Gradient Boosting Backends:** Unified `fit_gbpp()` interface for **LightGBM**, **CatBoost**, and **XGBoost**, with native Ordered Target Statistics (`cat_features`) categorical handling in CatBoost and consistent training-level integer encoding in XGBoost/LightGBM.
-- **Unified Spatial Domains:** `prepare_mlpp()` automatically handles planar point patterns (`ppp` from `spatstat.geom`), linear network point patterns (`lpp` from `spatstat.linnet`), and pre-built `spatstat` quadrature schemes (`quad`).
+- **Gradient Boosting Backends:** Unified `fit_gbpp()` interface for **LightGBM** (>= 4.0), **CatBoost** (>= 1.2), and **XGBoost** (>= 2.0), with native unordered categorical splits across all three engines (`enable_categorical` in XGBoost, `categorical_feature` in LightGBM, Ordered Target Statistics `cat_features` in CatBoost).
+- **Unified Spatial Domains:** `prepare_mlpp()` automatically handles planar point patterns (`ppp` from `spatstat.geom`, default `nd = 64L`), linear network point patterns (`lpp` from `spatstat.linnet`, default `nd = 1000L`), and pre-built `spatstat` quadrature schemes (`quad`).
 - **Point Process Likelihood Objectives:**
   - **Poisson loss:** Standard (`"poisson"`), statically weighted (`"weighted_poisson"`), and iteratively weighted (`"iterative_poisson"`; Lu et al., 2025) Poisson composite likelihoods.
   - **Logistic loss:** Standard (`"logistic"`), statically weighted (`"weighted_logistic"`), and iteratively weighted (`"iterative_logistic"`; Choiruddin et al., 2026) logistic likelihoods.
@@ -43,7 +43,7 @@ The package supports both planar Euclidean windows ($W \subset \mathbb{R}^2$) an
 
 ## Installation & Python Setup
 
-`mlpp` interfaces with LightGBM, CatBoost, and XGBoost via `reticulate`.
+`mlpp` interfaces with LightGBM (>= 4.0), CatBoost (>= 1.2), and XGBoost (>= 2.0) on Python (>= 3.9) via `reticulate`.
 
 ### Step 1: Install R Package
 
@@ -240,7 +240,7 @@ plot(cv_results)
 
 ---
 
-### Workflow 4: Model Interpretability (TreeSHAP & Partial Dependence)
+### Workflow 4: Model Interpretability (TreeSHAP Dependence)
 
 `explain_mlpp()` extracts exact TreeSHAP feature attributions on the additive log-intensity (link) scale against the fitted trees.
 
@@ -249,7 +249,7 @@ plot(cv_results)
 shap_output <- explain_mlpp(
   object = fit_planar,
   data = planar_data,
-  background = "quadrature"
+  subset = "quadrature"
 )
 
 print(shap_output)
@@ -276,7 +276,7 @@ plot(shap_output, type = "dependence", feature = "grad")
 | `save_mlpp()` / `load_mlpp()` | Save and restore model bundles across R sessions | `object`, `file` |
 | `eval_mlpp()` | Evaluate spatial Poisson log-likelihood and deviance | `x`, `data`, `quadrature_weight`, `metric`, `p_scale` |
 | `cv_mlpp()` | Spatial stochastic thinning cross-validation | `data`, `engine`, `params`, `n_trees`, `folds`, `objective`, `seed` |
-| `explain_mlpp()` | TreeSHAP feature attributions on link scale | `object`, `data`, `background` |
+| `explain_mlpp()` | TreeSHAP feature attributions on link scale | `object`, `data`, `subset`, `baseline` |
 | `plot.mlpp_explanation()` | Visualize TreeSHAP importance or dependence plots | `x`, `type = c("importance", "dependence")`, `feature` |
 | `plot.mlpp_cv()` | Visualize stochastic thinning validation folds | `x`, `separate` |
 
@@ -297,4 +297,4 @@ plot(shap_output, type = "dependence", feature = "grad")
 
 ## License
 
-This package is open-source software licensed under the [MIT License](LICENSE).
+This package is open-source software licensed under the [MIT License](https://github.com/ragitaaaa/mlpp/blob/main/LICENSE).
