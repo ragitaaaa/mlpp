@@ -18,13 +18,18 @@
 #' @param eps Spatial resolution (grid spacing or linear network sample spacing).
 #'   Default is `NULL`.
 #' @param dimyx Spatial grid dimensions for planar `im` predictions. Default is `NULL`.
+#' @param baseline Optional numeric scalar (or raster-aligned vector for planar
+#'   `im`) forwarded to [predict.mlpp_model()] when `x` was fitted with an
+#'   observation-specific vector `baseline`. Default is `NULL`.
 #' @param ... Additional graphical arguments passed to `spatstat.geom::plot.im`
 #'   or `spatstat.linnet::plot.linim`.
 #'
 #' @details
 #' Evaluates predictions across planar pixel grids (`im`) or linear networks
-#' (`linim`) directly on the requested scale (`"intensity"` or `"link"`) without
-#' post-hoc exponentiation truncation, then renders the resulting spatial image.
+#' (`linim`) via [predict.mlpp_model()]: when `type = "link"`, returns exact
+#' unclamped log-intensities; when `type = "intensity"`, clamps the link to
+#' `[-50, 50]` prior to exponentiation to match [predict.mlpp_model()] and
+#' guard against floating-point overflow. Then renders the spatial image.
 #'
 #' @return Invisibly returns the plotted `spatstat.geom::im` or
 #'   `spatstat.linnet::linim` object.
@@ -59,6 +64,7 @@ plot.mlpp_model <- function(
   pts = NULL,
   eps = NULL,
   dimyx = NULL,
+  baseline = NULL,
   ...
 ) {
   type <- match.arg(type)
@@ -72,9 +78,9 @@ plot.mlpp_model <- function(
       all(vapply(newdata, inherits, logical(1), what = c("linim", "linfun"))))
 
   spatial_obj <- if (is_network) {
-    .pred_linim(x, newdata = newdata, eps = eps, scale = type)
+    .pred_linim(x, newdata = newdata, eps = eps, scale = type, baseline = baseline)
   } else {
-    .pred_im(x, newdata = newdata, eps = eps, dimyx = dimyx, scale = type)
+    .pred_im(x, newdata = newdata, eps = eps, dimyx = dimyx, scale = type, baseline = baseline)
   }
 
   graphics::plot(spatial_obj, ...)
@@ -101,13 +107,14 @@ plot.mlpp_model <- function(
 #' @param ... Additional arguments passed to `plot()`.
 #'
 #' @details
-#' Extracts event locations (`y == 1`) from each held-out thinning fold in
-#' `x$folds` and supports both planar (`owin`) and linear-network (`linnet`)
-#' fold domains (falling back to event coordinate bounds when `window` is
-#' `NULL`). When `separate = TRUE`, arranges `V` panels in a balanced grid via
-#' `graphics::par(mfrow = ...)`, restoring the caller's graphical parameters via
-#' `on.exit()`. When `separate = FALSE`, overlays all folds on a single spatial
-#' domain with distinct colors and a legend.
+#' Extracts event locations (`y == 1`) from each held-out independent
+#' multinomial thinning fold in `x$folds` (skipping empty folds cleanly when a
+#' held-out fold contains no events) and supports both planar (`owin`) and
+#' linear-network (`linnet`) fold domains (falling back to event coordinate bounds
+#' when `window` is `NULL`). When `separate = TRUE`, arranges `V` panels in a
+#' balanced grid via `graphics::par(mfrow = ...)`, restoring the caller's graphical
+#' parameters via `on.exit()`. When `separate = FALSE`, overlays all folds on a
+#' single spatial domain with distinct colors and a legend.
 #'
 #' @return Invisibly returns the original object `x`.
 #'
@@ -151,11 +158,41 @@ plot.mlpp_cv <- function(x, separate = TRUE, ...) {
   folds <- length(x$folds)
 
   extract_event_coords <- function(locs_obj, idx) {
-    if (inherits(locs_obj, c("ppp", "lpp"))) {
-      as.data.frame(spatstat.geom::coords(locs_obj))[idx, , drop = FALSE]
+    df <- if (inherits(locs_obj, c("ppp", "lpp"))) {
+      as.data.frame(spatstat.geom::coords(locs_obj))
+    } else if (is.matrix(locs_obj) &&
+      (is.null(colnames(locs_obj)) || all(!nzchar(colnames(locs_obj)))) &&
+      ncol(locs_obj) >= 2L) {
+      tmp <- as.data.frame(locs_obj)
+      names(tmp)[1:2] <- c("x", "y")
+      tmp
     } else {
-      as.data.frame(locs_obj)[idx, , drop = FALSE]
+      as.data.frame(locs_obj)
     }
+    df[idx, , drop = FALSE]
+  }
+
+  fallback_bounds <- function() {
+    ev_coords <- do.call(
+      rbind,
+      lapply(x$folds, function(f) extract_event_coords(f$locations, f$y == 1))
+    )
+    if (is.null(ev_coords) || nrow(ev_coords) == 0L ||
+      !all(c("x", "y") %in% names(ev_coords))) {
+      ev_coords <- do.call(
+        rbind,
+        lapply(x$folds, function(f) extract_event_coords(f$locations, seq_along(f$y)))
+      )
+    }
+    if (is.null(ev_coords) || nrow(ev_coords) == 0L ||
+      !all(c("x", "y") %in% names(ev_coords)) ||
+      !any(is.finite(ev_coords$x)) || !any(is.finite(ev_coords$y))) {
+      return(list(xlim = c(0, 1), ylim = c(0, 1)))
+    }
+    list(
+      xlim = range(ev_coords$x, finite = TRUE),
+      ylim = range(ev_coords$y, finite = TRUE)
+    )
   }
 
   if (separate) {
@@ -164,6 +201,7 @@ plot.mlpp_cv <- function(x, separate = TRUE, ...) {
 
     old_par <- graphics::par(mfrow = c(nr, nc), mar = c(1, 1, 3, 1))
     on.exit(graphics::par(old_par))
+    fb <- NULL
     for (k in seq_len(folds)) {
       f <- x$folds[[k]]
       idx_events <- f$y == 1
@@ -175,9 +213,17 @@ plot.mlpp_cv <- function(x, separate = TRUE, ...) {
           main = paste("Fold", k, "\nEvents:", sum(idx_events)),
           ...
         )
-      } else {
+      } else if (nrow(locs) > 0L && any(is.finite(locs$x)) && any(is.finite(locs$y))) {
         graphics::plot(
           locs$x, locs$y,
+          main = paste("Fold", k, "\nEvents:", sum(idx_events)),
+          type = "n", xlab = "", ylab = "", axes = FALSE, ...
+        )
+      } else {
+        if (is.null(fb)) fb <- fallback_bounds()
+        graphics::plot(
+          numeric(0), numeric(0),
+          xlim = fb$xlim, ylim = fb$ylim,
           main = paste("Fold", k, "\nEvents:", sum(idx_events)),
           type = "n", xlab = "", ylab = "", axes = FALSE, ...
         )
@@ -194,11 +240,22 @@ plot.mlpp_cv <- function(x, separate = TRUE, ...) {
         rbind,
         lapply(x$folds, function(f) extract_event_coords(f$locations, f$y == 1))
       )
-      graphics::plot(
-        all_coords$x, all_coords$y,
-        main = "Stochastic Thinning Folds",
-        type = "n", xlab = "", ylab = "", axes = FALSE, ...
-      )
+      if (is.null(all_coords) || nrow(all_coords) == 0L ||
+        !any(is.finite(all_coords$x)) || !any(is.finite(all_coords$y))) {
+        fb <- fallback_bounds()
+        graphics::plot(
+          numeric(0), numeric(0),
+          xlim = fb$xlim, ylim = fb$ylim,
+          main = "Stochastic Thinning Folds",
+          type = "n", xlab = "", ylab = "", axes = FALSE, ...
+        )
+      } else {
+        graphics::plot(
+          all_coords$x, all_coords$y,
+          main = "Stochastic Thinning Folds",
+          type = "n", xlab = "", ylab = "", axes = FALSE, ...
+        )
+      }
     }
 
     cols <- grDevices::rainbow(folds)

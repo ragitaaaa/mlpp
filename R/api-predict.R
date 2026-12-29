@@ -14,7 +14,7 @@
 #'   - A `data.frame` or numeric `matrix` of covariate values evaluated at
 #'     specific locations (for `type` in `"link"`, `"intensity"`, `"raw"`).
 #'   - A named list of `spatstat.geom::im` objects (or an `owin` window) for
-#'     2D continuous planar evaluation (for `type = "im"`).
+#'     planar evaluation (for `type = "im"`).
 #'   - A named list of `spatstat.linnet::linim` or `linfun` objects (or a
 #'     `linnet` network) for linear network evaluation (for `type = "linim"`).
 #' @param type Type of prediction:
@@ -24,11 +24,18 @@
 #'   - `"raw"`: The raw ensemble contribution
 #'     \eqn{\hat{F}(z(u)) = \sum_{k=1}^{K} f_k(z(u))} without baseline offset
 #'     \eqn{\eta_0}.
-#'   - `"im"`: A continuous 2D pixel image (`spatstat.geom::im`) across a planar
-#'     window (supports `scale = c("intensity", "link")`, `eps`, and `dimyx` via `...`).
+#'   - `"im"`: A continuous planar pixel image (`spatstat.geom::im`; supports
+#'     `scale = c("intensity", "link")`, `eps`, and `dimyx` via `...`).
 #'   - `"linim"`: A continuous linear network pixel image
-#'     (`spatstat.linnet::linim`) across a network (supports
-#'     `scale = c("intensity", "link")` and `eps` via `...`).
+#'     (`spatstat.linnet::linim`; supports `scale = c("intensity", "link")` and
+#'     `eps` via `...`).
+#' @param baseline Optional numeric scalar or vector (matching `nrow(newdata)`)
+#'   overriding the model's stored baseline offset \eqn{\eta_0}. Required when
+#'   `object` was fitted with an observation-specific vector `baseline` and
+#'   `type != "raw"`, preventing accidental positional misalignment when rows are
+#'   reordered or subsetted. Note that `type = "linim"` accepts a scalar
+#'   `baseline` only because `spatstat.linnet::as.linim.linfun()` probes the
+#'   prediction function at a single point prior to raster evaluation.
 #' @param ... Additional arguments passed to spatial rasterizers (`eps`, `dimyx`,
 #'   `scale = c("intensity", "link")` when `type` is `"im"` or `"linim"`) or to
 #'   the underlying engine `predict()` method.
@@ -36,18 +43,19 @@
 #' @details
 #' Given fitted tree predictions \eqn{\hat{F}(z(u)) = \sum_{k=1}^{K} f_k(z(u))}
 #' and baseline offset \eqn{\eta_0}, `predict.mlpp_model()` returns:
-#' - `"link"`: \eqn{\hat{\eta}(u) = \eta_0 + \hat{F}(z(u))};
-#' - `"intensity"`: \eqn{\hat{\lambda}(u) = \exp(\hat{\eta}(u))}, clamped to
-#'   `[-50, 50]` on the link scale to avoid floating-point overflow;
+#' - `"link"`: exact \eqn{\hat{\eta}(u) = \eta_0 + \hat{F}(z(u))} without
+#'   clamping;
+#' - `"intensity"`: \eqn{\hat{\lambda}(u) = \exp(\hat{\eta}(u))}, clamping
+#'   \eqn{\hat{\eta}(u)} to `[-50, 50]` before exponentiation to prevent
+#'   floating-point overflow;
 #' - `"raw"`: \eqn{\hat{F}(z(u))} without the baseline offset;
-#' - `"im"` / `"linim"`: spatially mapped predictions on planar pixel grids or
-#'   linear network pixel grids (`scale = "intensity"` by default, or `"link"`).
+#' - `"im"` / `"linim"`: spatially mapped predictions on planar or linear network
+#'   pixel grids (`scale = "intensity"` clamps to `[-50, 50]` prior to `exp()`;
+#'   `scale = "link"` returns unclamped \eqn{\hat{\eta}(u)} directly).
 #'
 #' Categorical columns are aligned automatically against the factor levels recorded
 #' at training time (`attr(object, "factor_levels")`), raising an error on unseen
-#' levels. Models fitted with an observation-specific vector `baseline` require
-#' `nrow(newdata) == length(baseline)` for `type` in `"link"`, `"intensity"`,
-#' `"im"`, or `"linim"` (use `type = "raw"` for arbitrary subsets).
+#' levels.
 #'
 #' @return A numeric vector of predictions (for `type` in `"link"`, `"intensity"`, `"raw"`),
 #'   an object of class `spatstat.geom::im` (for `type = "im"`), or an object of class
@@ -86,15 +94,16 @@ predict.mlpp_model <- function(
   object,
   newdata,
   type = c("link", "intensity", "raw", "im", "linim"),
+  baseline = NULL,
   ...
 ) {
   type <- match.arg(type)
 
   if (type == "im") {
-    return(.pred_im(object, newdata, ...))
+    return(.pred_im(object, newdata, baseline = baseline, ...))
   }
   if (type == "linim") {
-    return(.pred_linim(object, newdata, ...))
+    return(.pred_linim(object, newdata, baseline = baseline, ...))
   }
 
   if (!inherits(object, "mlpp_model")) {
@@ -111,8 +120,7 @@ predict.mlpp_model <- function(
 
   object <- .unpack_model(object)
   raw_model <- object
-  baseline <- attr(object, "baseline")
-  baseline <- if (!is.null(baseline)) as.numeric(baseline) else 0.0
+  stored_bl <- attr(object, "baseline")
   engine <- attr(object, "engine")
   feature_names <- attr(object, "feature_names")
   factor_levels <- attr(object, "factor_levels")
@@ -136,85 +144,106 @@ predict.mlpp_model <- function(
     unseen = "error"
   )
 
-  raw_pred <- switch(engine,
-    xgboost = {
-      .init_python()
-      mat <- as.matrix(encoded)
-      if (!is.numeric(mat) || any(!is.finite(mat))) {
+  raw_pred <- if (isTRUE(attr(object, "intercept_only"))) {
+    if (is.matrix(encoded)) {
+      if (!is.numeric(encoded) || any(!is.finite(encoded))) {
         stop("`newdata` must contain finite numeric values.", call. = FALSE)
       }
-
-      xgb <- reticulate::import("xgboost", delay_load = FALSE)
-      dmat_cols <- colnames(mat)
-      bm_arr <- reticulate::np_array(rep(0.0, nrow(mat)), dtype = "float64")
-      dtest <- if (!is.null(dmat_cols)) {
-        xgb$DMatrix(
-          data = mat,
-          base_margin = bm_arr,
-          feature_names = reticulate::r_to_py(as.list(dmat_cols))
-        )
-      } else {
-        xgb$DMatrix(
-          data = mat,
-          base_margin = bm_arr
-        )
-      }
-
-      dots <- list(...)
-      pred <- if ("output_margin" %in% names(dots)) {
-        raw_model$predict(dtest, ...)
-      } else {
-        raw_model$predict(dtest, output_margin = TRUE, ...)
-      }
-      as.numeric(reticulate::py_to_r(pred))
-    },
-    lightgbm = {
-      .init_python()
-      mat <- as.matrix(encoded)
-      if (!is.numeric(mat) || any(!is.finite(mat))) {
-        stop("`newdata` must contain finite numeric values.", call. = FALSE)
-      }
-
-      pred <- raw_model$predict(data = mat, raw_score = TRUE, ...)
-      as.numeric(reticulate::py_to_r(pred))
-    },
-    catboost = {
-      .init_python()
-      cat_cols <- which(vapply(encoded, function(z) is.factor(z) || is.character(z), logical(1)))
+    } else {
       num_cols <- which(vapply(encoded, is.numeric, logical(1)))
-
-      if (length(num_cols) > 0L) {
-        num_vals <- encoded[, num_cols, drop = FALSE]
-        if (any(!is.finite(as.matrix(num_vals)))) {
-          stop("Numeric columns in `newdata` must contain only finite values.", call. = FALSE)
+      if (length(num_cols) > 0L && any(!is.finite(as.matrix(encoded[, num_cols, drop = FALSE])))) {
+        stop("Numeric columns in `newdata` must contain only finite values.", call. = FALSE)
+      }
+      cat_cols <- which(vapply(encoded, function(z) is.factor(z) || is.character(z), logical(1)))
+      for (j in cat_cols) {
+        if (anyNA(encoded[[j]])) {
+          stop("Categorical columns in `newdata` must not contain missing values.", call. = FALSE)
         }
       }
-      if (length(cat_cols) > 0L) {
-        for (j in cat_cols) {
-          if (anyNA(encoded[[j]])) {
-            stop("Categorical columns in `newdata` must not contain missing values.", call. = FALSE)
+    }
+    rep(as.numeric(object$intercept), nrow(encoded))
+  } else {
+    switch(engine,
+      xgboost = {
+        dtest <- .xgb_dmatrix(
+          X = newdata,
+          base_margin = rep(0.0, nrow(encoded)),
+          factor_levels = factor_levels,
+          feature_names = feature_names
+        )
+        dots <- list(...)
+        pred <- if ("output_margin" %in% names(dots)) {
+          raw_model$predict(dtest, ...)
+        } else {
+          raw_model$predict(dtest, output_margin = TRUE, ...)
+        }
+        as.numeric(reticulate::py_to_r(pred))
+      },
+      lightgbm = {
+        .check_py_pkg("lightgbm")
+        mat <- as.matrix(encoded)
+        if (!is.numeric(mat) || any(!is.finite(mat))) {
+          stop("`newdata` must contain finite numeric values.", call. = FALSE)
+        }
+        pred <- raw_model$predict(data = mat, raw_score = TRUE, ...)
+        as.numeric(reticulate::py_to_r(pred))
+      },
+      catboost = {
+        .check_py_pkg("catboost")
+        cat_cols <- which(vapply(encoded, function(z) is.factor(z) || is.character(z), logical(1)))
+        num_cols <- which(vapply(encoded, is.numeric, logical(1)))
+
+        if (length(num_cols) > 0L) {
+          num_vals <- encoded[, num_cols, drop = FALSE]
+          if (any(!is.finite(as.matrix(num_vals)))) {
+            stop("Numeric columns in `newdata` must contain only finite values.", call. = FALSE)
           }
         }
+        if (length(cat_cols) > 0L) {
+          for (j in cat_cols) {
+            if (anyNA(encoded[[j]])) {
+              stop("Categorical columns in `newdata` must not contain missing values.", call. = FALSE)
+            }
+          }
+        }
+
+        pred <- raw_model$predict(data = encoded, prediction_type = "RawFormulaVal", ...)
+        as.numeric(reticulate::py_to_r(pred))
       }
-
-      pred <- raw_model$predict(data = encoded, prediction_type = "RawFormulaVal", ...)
-      as.numeric(reticulate::py_to_r(pred))
-    }
-  )
-
-  if (type != "raw" && length(baseline) > 1L && length(baseline) != length(raw_pred)) {
-    stop(
-      "Model was fitted with a length-", length(baseline),
-      " observation-specific `baseline` vector, which cannot be recycled for ",
-      length(raw_pred), " prediction row(s).",
-      call. = FALSE
     )
   }
 
+  if (type == "raw") {
+    return(raw_pred)
+  }
+
+  eff_bl <- if (!is.null(baseline)) {
+    if (!is.numeric(baseline) || any(!is.finite(baseline))) {
+      stop("`baseline` must be a finite numeric scalar or vector.", call. = FALSE)
+    }
+    if (length(baseline) != 1L && length(baseline) != length(raw_pred)) {
+      stop(
+        "`baseline` must be a scalar or have length ", length(raw_pred),
+        ", got length ", length(baseline), ".",
+        call. = FALSE
+      )
+    }
+    as.numeric(baseline)
+  } else if (!is.null(stored_bl) && length(stored_bl) > 1L) {
+    stop(
+      "Model was fitted with an observation-specific vector `baseline`. ",
+      "Supply an explicitly aligned `baseline` vector to `predict()` (or use `type = \"raw\"`).",
+      call. = FALSE
+    )
+  } else if (!is.null(stored_bl)) {
+    as.numeric(stored_bl)
+  } else {
+    0.0
+  }
+
   switch(type,
-    raw = raw_pred,
-    link = baseline + raw_pred,
-    intensity = exp(pmin(pmax(baseline + raw_pred, -50), 50))
+    link = eff_bl + raw_pred,
+    intensity = exp(pmin(pmax(eff_bl + raw_pred, -50), 50))
   )
 }
 
@@ -281,6 +310,7 @@ print.mlpp_model <- function(x, ...) {
   eps = NULL,
   dimyx = NULL,
   scale = c("intensity", "link"),
+  baseline = NULL,
   ...
 ) {
   scale <- match.arg(scale)
@@ -368,7 +398,12 @@ print.mlpp_model <- function(x, ...) {
 
   if (any(valid)) {
     df_valid <- df[valid, feature_names, drop = FALSE]
-    preds <- predict.mlpp_model(object, newdata = df_valid, type = scale, ...)
+    bl_valid <- if (!is.null(baseline) && length(baseline) > 1L) {
+      if (length(baseline) == length(valid)) baseline[valid] else baseline
+    } else {
+      baseline
+    }
+    preds <- predict.mlpp_model(object, newdata = df_valid, type = scale, baseline = bl_valid, ...)
     out_mat[valid] <- preds
   }
 
@@ -385,9 +420,20 @@ print.mlpp_model <- function(x, ...) {
   eps = NULL,
   dimyx = NULL,
   scale = c("intensity", "link"),
+  baseline = NULL,
   ...
 ) {
   scale <- match.arg(scale)
+
+  if (!is.null(baseline)) {
+    if (!is.numeric(baseline) || length(baseline) != 1L || !is.finite(baseline)) {
+      stop(
+        "`baseline` for `type = \"linim\"` must be a single finite numeric scalar.",
+        call. = FALSE
+      )
+    }
+    baseline <- as.numeric(baseline)
+  }
 
   if (missing(newdata) || is.null(newdata)) {
     stop(
@@ -493,7 +539,13 @@ print.mlpp_model <- function(x, ...) {
 
     if (any(valid)) {
       df_valid <- df[valid, feature_names, drop = FALSE]
-      out[valid] <- predict.mlpp_model(object, newdata = df_valid, type = scale, ...)
+      out[valid] <- predict.mlpp_model(
+        object,
+        newdata = df_valid,
+        type = scale,
+        baseline = baseline,
+        ...
+      )
     }
     out
   }

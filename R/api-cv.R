@@ -1,11 +1,12 @@
 #' Independent Stochastic Thinning Cross-Validation
 #'
 #' Evaluates spatial point process gradient boosted models using independent
-#' stochastic thinning. By independently dividing the observed events into `V`
-#' folds and retaining the full spatial quadrature dummy points in all folds,
-#' this method produces mathematically exact out-of-sample sub-processes
-#' while recomputing fold quadrature weights so total spatial domain measure
-#' (\eqn{|W|} or \eqn{|\mathcal{L}|}) is conserved.
+#' multinomial stochastic thinning. By independently assigning each observed
+#' event to one of `V` folds with probability `1 / V` while retaining the full
+#' spatial quadrature dummy points in all folds, this method constructs
+#' theoretically valid thinning sub-processes and recomputes fold quadrature
+#' weights so total spatial domain measure (\eqn{|W|} or \eqn{|\mathcal{L}|})
+#' is conserved.
 #'
 #' @param data An `mlpp_data` object.
 #' @param engine Character string specifying the engine: `"xgboost"` (default),
@@ -25,18 +26,34 @@
 #'   `random_seed`, `verbose`, `baseline`).
 #'
 #' @details
-#' Under \eqn{V}-fold stochastic thinning (Cronie et al., 2024), observed events
-#' (`y == 1`, requiring at least `folds` events) are randomly partitioned into
-#' \eqn{V} balanced folds while retaining all spatial quadrature dummy points
-#' (`y == 0`) in every fold. For fold \eqn{v}, the held-out test pattern
-#' corresponds to retention probability \eqn{p_{\mathrm{test}} = 1/V} and the
-#' training pattern has retention probability \eqn{p_{\mathrm{train}} = (V-1)/V}.
+#' Under independent \eqn{V}-fold stochastic thinning (Cronie et al., 2024),
+#' each observed event (`y == 1`) is independently marked with fold label
+#' \eqn{F_i \sim \mathrm{Uniform}\{1, \dots, V\}} (marginal fold counts
+#' \eqn{N_v \sim \mathrm{Binomial}(n, 1/V)}), while all spatial quadrature dummy
+#' points (`y == 0`) are retained in every fold. For fold \eqn{v}, the held-out
+#' test pattern corresponds to retention probability \eqn{p_{\mathrm{test}} = 1/V}
+#' and the training pattern has retention probability
+#' \eqn{p_{\mathrm{train}} = (V-1)/V}. Note that independent marking makes
+#' training and validation patterns independent under a Poisson process; for
+#' non-Poisson processes, residual second-order dependence between folds may
+#' remain. Empty held-out test folds are evaluated cleanly (`y` has 0 events),
+#' and empty training folds emit a warning and return `NA` for that fold.
 #'
 #' Quadrature weights \eqn{v_i} for training and test sub-datasets are recomputed
 #' cleanly (preserving total window area or linear network length
 #' \eqn{\sum_i v_i}; hence `data$quadrature_weight` is required for held-out
-#' evaluation regardless of the training `objective`). The fitted training
-#' log-intensity baseline is shifted by
+#' evaluation regardless of the training `objective`). Because dummy points are
+#' fixed across folds, dummy intensities \eqn{\delta_i} remain valid for the
+#' held-out and training subsets. When `objective` is `"iterative_poisson"` or
+#' `"iterative_logistic"` and `data$metadata$interaction_spec` was recorded by
+#' [attach_interaction()] with `lambda = NULL`, the training fold interaction
+#' integral is automatically recomputed from training events only so validation
+#' events do not leak into training weights. Note that externally supplied
+#' `statistical_weight` or `lambda` arguments are subsetted per fold; to prevent
+#' data leakage when using pilot-estimated weights, ensure any nuisance model is
+#' either independent of the pattern or kept out of the fold evaluation.
+#'
+#' The fitted training log-intensity is adjusted by
 #' \eqn{-\log(p_{\mathrm{train}}) = \log(V / (V - 1))} to recover the full
 #' unthinned intensity \eqn{\hat{\lambda}(u)}, and [eval_mlpp()] scales predicted
 #' intensity by `p_scale = 1 / V` so held-out test metrics are evaluated at the
@@ -149,7 +166,8 @@ cv_mlpp <- function(
     set.seed(seed)
   }
 
-  fold_ids <- sample(rep_len(seq_len(folds), length(idx_events)))
+  # Independent multinomial assignment across V folds
+  fold_ids <- sample.int(folds, size = length(idx_events), replace = TRUE)
   total_measure <- sum(data$quadrature_weight)
 
   recompute_fold_weights <- function(sub_events, idx_sub) {
@@ -163,8 +181,8 @@ cv_mlpp <- function(
       } else {
         as.data.frame(data$locations)
       }
-      ev_x <- pts_coords$x[sub_events]
-      ev_y <- pts_coords$y[sub_events]
+      ev_x <- if (length(sub_events) > 0L) pts_coords$x[sub_events] else numeric(0L)
+      ev_y <- if (length(sub_events) > 0L) pts_coords$y[sub_events] else numeric(0L)
       pp_sub <- spatstat.geom::ppp(x = ev_x, y = ev_y, window = data$window, check = FALSE)
       Q_sub <- spatstat.geom::quadscheme(pp_sub, dummy = dummy_ppp)
       return(as.numeric(spatstat.geom::w.quad(Q_sub)))
@@ -177,6 +195,16 @@ cv_mlpp <- function(
       seg_all <- data$locations$data$seg
       seg_mass <- tapply(data$quadrature_weight, seg_all, sum)
       seg_sub_chr <- as.character(seg_all[idx_sub])
+      pos_segs <- names(seg_mass)[seg_mass > 0]
+      missing_segs <- setdiff(pos_segs, unique(seg_sub_chr))
+      if (length(missing_segs) > 0L) {
+        stop(
+          "Network thinning fold lost quadrature coverage on positive-mass segment(s): ",
+          paste(utils::head(missing_segs, 5L), collapse = ", "),
+          ". Ensure every positive-mass segment contains at least one dummy point.",
+          call. = FALSE
+        )
+      }
       seg_counts <- table(seg_sub_chr)
       w_sub <- as.numeric(seg_mass[seg_sub_chr]) / as.numeric(seg_counts[seg_sub_chr])
       return(w_sub)
@@ -199,9 +227,53 @@ cv_mlpp <- function(
     }
   }
 
+  recompute_train_interaction <- function(train_events, idx_train) {
+    spec <- data$metadata$interaction_spec
+    if (is.null(spec) || isTRUE(spec$has_lambda) || is.null(data$window)) {
+      return(data$interaction_integral[idx_train])
+    }
+    if (identical(data$type, "planar") && inherits(data$window, "owin")) {
+      pts_coords <- if (inherits(data$locations, "ppp")) {
+        spatstat.geom::coords(data$locations)
+      } else {
+        as.data.frame(data$locations)
+      }
+      pp_tr <- spatstat.geom::ppp(
+        x = pts_coords$x[train_events],
+        y = pts_coords$y[train_events],
+        window = data$window,
+        check = FALSE
+      )
+      a_val <- .est_interaction(
+        x = pp_tr,
+        rmax = spec$rmax,
+        correction = spec$correction
+      )
+      return(rep(a_val, length(idx_train)))
+    }
+    if (identical(data$type, "network") &&
+      inherits(data$window, "linnet") &&
+      inherits(data$locations, "lpp")) {
+      lp_tr <- data$locations[train_events]
+      lp_loc <- data$locations[idx_train]
+      return(.est_interaction(
+        x = lp_tr,
+        rmax = spec$rmax,
+        locations = lp_loc,
+        correction = spec$correction,
+        nr = spec$nr,
+        exact = spec$exact,
+        nd = spec$nd
+      ))
+    }
+    data$interaction_integral[idx_train]
+  }
+
   res_folds <- vector("list", folds)
   ll_res <- numeric(folds)
   dev_res <- numeric(folds)
+  p_train <- (folds - 1) / folds
+  p_test <- 1 / folds
 
   for (k in seq_len(folds)) {
     test_events <- idx_events[fold_ids == k]
@@ -213,6 +285,30 @@ cv_mlpp <- function(
     w_train <- recompute_fold_weights(train_events, idx_train)
     w_test <- recompute_fold_weights(test_events, idx_test)
 
+    if (length(train_events) == 0L) {
+      warning("Fold ", k, " has 0 training events under independent thinning; returning NA.", call. = FALSE)
+      ll_res[k] <- NA_real_
+      dev_res[k] <- NA_real_
+      res_folds[[k]] <- list(
+        predictions = rep(NA_real_, length(idx_test)),
+        y = data$y[idx_test],
+        quadrature_weight = w_test,
+        weight_sum = sum(w_test),
+        train_weight_sum = sum(w_train),
+        locations = subset_locations(data$locations, idx_test),
+        window = data$window,
+        loglik = NA_real_,
+        deviance = NA_real_
+      )
+      next
+    }
+
+    int_train <- if (objective %in% c("iterative_poisson", "iterative_logistic")) {
+      recompute_train_interaction(train_events, idx_train)
+    } else {
+      data$interaction_integral[idx_train]
+    }
+
     data_train <- mlpp_data(
       X = data$X[idx_train, , drop = FALSE],
       y = data$y[idx_train],
@@ -220,7 +316,7 @@ cv_mlpp <- function(
       quadrature_weight = w_train,
       dummy_intensity = data$dummy_intensity[idx_train],
       statistical_weight = data$statistical_weight[idx_train],
-      interaction_integral = data$interaction_integral[idx_train],
+      interaction_integral = int_train,
       window = data$window,
       type = data$type,
       metadata = data$metadata,
@@ -259,17 +355,15 @@ cv_mlpp <- function(
       )
     )
 
-    p_train <- (folds - 1) / folds
-    if (!is.null(bl_arg) && length(bl_arg) > 1L) {
-      attr(model, "baseline") <- bl_arg[idx_test] - log(p_train)
+    test_bl <- if (!is.null(bl_arg) && length(bl_arg) > 1L) {
+      bl_arg[idx_test] - log(p_train)
     } else {
       bl_cur <- attr(model, "baseline")
-      attr(model, "baseline") <- (if (is.null(bl_cur)) 0.0 else bl_cur) - log(p_train)
+      (if (is.null(bl_cur)) 0.0 else bl_cur) - log(p_train)
     }
 
-    pred_full <- predict(model, newdata = data_test$X, type = "intensity")
+    pred_full <- predict(model, newdata = data_test$X, type = "intensity", baseline = test_bl)
 
-    p_test <- 1 / folds
     eval_vals <- eval_mlpp(
       pred_full,
       data_test$y,
@@ -297,10 +391,10 @@ cv_mlpp <- function(
   }
 
   metrics <- list(
-    loglik_mean = mean(ll_res),
-    loglik_sd = sd(ll_res),
-    deviance_mean = mean(dev_res),
-    deviance_sd = sd(dev_res)
+    loglik_mean = mean(ll_res, na.rm = TRUE),
+    loglik_sd = sd(ll_res, na.rm = TRUE),
+    deviance_mean = mean(dev_res, na.rm = TRUE),
+    deviance_sd = sd(dev_res, na.rm = TRUE)
   )
 
   structure(

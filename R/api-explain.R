@@ -1,12 +1,8 @@
 #' Extract TreeSHAP values for an mlpp model
 #'
-#' @param object An `mlpp_model` object.
-#' @param newdata A data frame of covariate values to explain.
-#' @param ... Additional arguments.
-#'
 #' @keywords internal
 #' @noRd
-.get_shap <- function(object, newdata, ...) {
+.get_shap <- function(object, newdata, baseline = NULL, ...) {
   engine <- attr(object, "engine")
   if (is.null(engine)) {
     engine <- if (inherits(object, "gbpp_xgboost")) {
@@ -25,58 +21,70 @@
   factor_levels <- attr(object, "factor_levels")
   n_rows <- nrow(newdata)
 
-  shap_vals <- switch(engine,
-    xgboost = {
-      dmat <- .xgb_dmatrix(
-        X = newdata,
-        base_margin = rep(0.0, n_rows),
-        factor_levels = factor_levels,
-        feature_names = feat_names
-      )
-      object$predict(dmat, pred_contribs = TRUE)
-    },
-    lightgbm = {
-      X_data <- .encode_X(
-        newdata,
-        factor_levels = factor_levels,
-        feature_names = feat_names,
-        engine = "lightgbm"
-      )
-      object$predict(as.matrix(X_data), pred_contrib = TRUE)
-    },
-    catboost = {
-      .init_python()
-      catboost <- reticulate::import("catboost", delay_load = FALSE)
-      X_enc <- .encode_X(
-        newdata,
-        factor_levels = factor_levels,
-        feature_names = feat_names,
-        engine = "catboost"
-      )
-      cat_idx <- attr(object, "cat_features")
-      if (is.null(cat_idx) && !is.null(factor_levels) && !is.null(feat_names)) {
-        cat_idx <- as.integer(which(feat_names %in% names(factor_levels)) - 1L)
-      }
-      pool <- if (is.data.frame(X_enc) && !is.null(cat_idx) && length(cat_idx) > 0L) {
-        catboost$Pool(data = X_enc, cat_features = as.list(as.integer(cat_idx)))
-      } else {
-        catboost$Pool(data = as.matrix(X_enc))
-      }
-      object$get_feature_importance(data = pool, type = "ShapValues")
-    },
-    stop("Unsupported engine for TreeSHAP extraction: ", engine, call. = FALSE)
-  )
+  shap_vals <- if (isTRUE(attr(object, "intercept_only"))) {
+    p_cols <- if (!is.null(feat_names)) length(feat_names) else ncol(newdata)
+    mat <- matrix(0.0, nrow = n_rows, ncol = p_cols + 1L)
+    mat[, ncol(mat)] <- rep(as.numeric(object$intercept), n_rows)
+    mat
+  } else {
+    switch(engine,
+      xgboost = {
+        dmat <- .xgb_dmatrix(
+          X = newdata,
+          base_margin = rep(0.0, n_rows),
+          factor_levels = factor_levels,
+          feature_names = feat_names
+        )
+        object$predict(dmat, pred_contribs = TRUE)
+      },
+      lightgbm = {
+        .check_py_pkg("lightgbm")
+        X_data <- .encode_X(
+          newdata,
+          factor_levels = factor_levels,
+          feature_names = feat_names,
+          engine = "lightgbm"
+        )
+        object$predict(as.matrix(X_data), pred_contrib = TRUE)
+      },
+      catboost = {
+        .check_py_pkg("catboost")
+        catboost <- reticulate::import("catboost", delay_load = FALSE)
+        X_enc <- .encode_X(
+          newdata,
+          factor_levels = factor_levels,
+          feature_names = feat_names,
+          engine = "catboost"
+        )
+        cat_idx <- attr(object, "cat_features")
+        if (is.null(cat_idx) && !is.null(factor_levels) && !is.null(feat_names)) {
+          cat_idx <- as.integer(which(feat_names %in% names(factor_levels)) - 1L)
+        }
+        pool <- if (is.data.frame(X_enc) && !is.null(cat_idx) && length(cat_idx) > 0L) {
+          catboost$Pool(data = X_enc, cat_features = as.list(as.integer(cat_idx)))
+        } else {
+          catboost$Pool(data = as.matrix(X_enc))
+        }
+        object$get_feature_importance(data = pool, type = "ShapValues")
+      },
+      stop("Unsupported engine for TreeSHAP extraction: ", engine, call. = FALSE)
+    )
+  }
 
   if (is.null(feat_names)) {
     feat_names <- paste0("V", seq_len(ncol(shap_vals) - 1L))
   }
   colnames(shap_vals) <- c(feat_names, "bias")
 
-  baseline <- attr(object, "baseline")
+  eff_bl <- if (!is.null(baseline)) {
+    baseline
+  } else {
+    attr(object, "baseline")
+  }
   bias <- as.numeric(shap_vals[, ncol(shap_vals)])
-  if (!is.null(baseline) &&
-    (length(baseline) == 1L || length(baseline) == n_rows)) {
-    bias <- bias + as.numeric(baseline)
+  if (!is.null(eff_bl) &&
+    (length(eff_bl) == 1L || length(eff_bl) == n_rows)) {
+    bias <- bias + as.numeric(eff_bl)
   }
 
   list(
@@ -90,18 +98,24 @@
 #' Extracts exact tree-path-dependent Shapley Additive Explanations (TreeSHAP)
 #' on the additive log-intensity (link) scale from a fitted `mlpp_model`,
 #' including the model baseline offset so that `rowSums(shap) + bias` equals
-#' `predict(object, res$data, type = "link")`.
+#' `predict(object, res$data, type = "link")` (or
+#' `predict(object, res$data, type = "link", baseline = ...)` when a custom
+#' `baseline` override is supplied).
 #'
 #' Note that TreeSHAP computes tree-path conditional expectations over the
 #' fitted splits rather than interventional expectations against an external
-#' background sample; the `background` argument selects which subset of `data`
-#' observations (`"quadrature"`, `"events"`, or `"all"`) is evaluated and returned.
+#' background distribution; the `subset` argument selects which subset of `data`
+#' rows (`"quadrature"`, `"events"`, or `"all"`) is evaluated and explained.
 #'
 #' @param object A fitted `mlpp_model` object.
 #' @param data An `mlpp_data` object whose observations are to be explained.
-#' @param background Character string specifying which subset of `data` rows
+#' @param subset Character string specifying which subset of `data` rows
 #'   to evaluate: `"quadrature"` (default, dummy points `y == 0`), `"events"`
 #'   (observed event points `y == 1`), or `"all"` (all rows).
+#' @param baseline Optional numeric scalar or vector (matching `nrow(data$X)` or
+#'   the selected `subset` length) overriding the model's stored baseline offset.
+#'   Required when `object` was fitted with an observation-specific vector
+#'   `baseline` to guarantee explicit row alignment.
 #' @param ... Additional arguments (currently unused).
 #'
 #' @details
@@ -109,7 +123,7 @@
 #' into an intercept term `bias` plus exact feature attributions \eqn{\phi_j(u)}
 #' satisfying
 #' \deqn{\hat{\eta}(u) = \mathrm{bias}(u) + \sum_{j=1}^{p} \phi_j(u).}
-#' Subsetting via `background` selects which rows of `data` are evaluated without
+#' Subsetting via `subset` selects which rows of `data` are evaluated without
 #' altering the tree-path conditioning embedded in the fitted trees.
 #'
 #' @return A list of class `"mlpp_explanation"` containing:
@@ -135,14 +149,15 @@
 #'   cov_x <- spatstat.geom::as.im(function(x, y) x, W = win)
 #'   dat <- prepare_mlpp(pts, covariates = list(x = cov_x), nd = 16L)
 #'   fit <- fit_gbpp(dat, engine = "xgboost", objective = "poisson", n_trees = 10L)
-#'   exp_obj <- explain_mlpp(fit, dat, background = "events")
+#'   exp_obj <- explain_mlpp(fit, dat, subset = "events")
 #'   print(exp_obj)
 #' }
 #' @export
 explain_mlpp <- function(
   object,
   data,
-  background = c("quadrature", "events", "all"),
+  subset = c("quadrature", "events", "all"),
+  baseline = NULL,
   ...
 ) {
   if (!inherits(object, "mlpp_model")) {
@@ -152,42 +167,52 @@ explain_mlpp <- function(
     stop("`data` must be an `mlpp_data` object.", call. = FALSE)
   }
 
-  background <- match.arg(background)
+  subset <- match.arg(subset)
 
   X <- data$X
   y <- data$y
 
-  baseline <- attr(object, "baseline")
-  if (!is.null(baseline) && length(baseline) > 1L && length(baseline) != length(y)) {
-    stop(
-      "Model was fitted with a length-", length(baseline),
-      " observation-specific `baseline` vector; `data` must have ",
-      length(baseline), " observations.",
-      call. = FALSE
-    )
-  }
-
-  idx <- switch(background,
+  idx <- switch(subset,
     quadrature = which(y == 0),
     events = which(y == 1),
     all = seq_len(nrow(X))
   )
 
   if (length(idx) == 0L) {
-    stop("No points found for the requested background subset.", call. = FALSE)
+    stop("No points found for the requested subset.", call. = FALSE)
   }
 
-  X_bg <- X[idx, , drop = FALSE]
-
-  res <- .get_shap(object, X_bg, ...)
-
-  if (!is.null(baseline) && length(baseline) == length(y) && length(idx) != length(y)) {
-    if (length(res$bias) == length(idx)) {
-      res$bias <- res$bias + as.numeric(baseline)[idx]
+  stored_bl <- attr(object, "baseline")
+  eff_bl <- if (!is.null(baseline)) {
+    if (!is.numeric(baseline) || any(!is.finite(baseline))) {
+      stop("`baseline` must be a finite numeric scalar or vector.", call. = FALSE)
     }
+    if (length(baseline) == 1L) {
+      as.numeric(baseline)
+    } else if (length(baseline) == length(y)) {
+      as.numeric(baseline)[idx]
+    } else if (length(baseline) == length(idx)) {
+      as.numeric(baseline)
+    } else {
+      stop(
+        "`baseline` must be a scalar or have length matching `data` (",
+        length(y), ") or the selected subset (", length(idx), ").",
+        call. = FALSE
+      )
+    }
+  } else if (!is.null(stored_bl) && length(stored_bl) > 1L) {
+    stop(
+      "Model was fitted with an observation-specific vector `baseline`. ",
+      "Supply an explicitly aligned `baseline` argument to `explain_mlpp()`.",
+      call. = FALSE
+    )
+  } else {
+    stored_bl
   }
 
-  res$data <- X_bg
+  X_sub <- X[idx, , drop = FALSE]
+  res <- .get_shap(object, X_sub, baseline = eff_bl, ...)
+  res$data <- X_sub
 
   class(res) <- c("mlpp_explanation", class(res))
   res
@@ -205,7 +230,7 @@ explain_mlpp <- function(
 #' Ranks predictors in descending order of
 #' \eqn{n_{\mathrm{eval}}^{-1}\sum_{i=1}^{n_{\mathrm{eval}}} |\phi_{ij}|}, where
 #' \eqn{n_{\mathrm{eval}}} is the number of evaluated rows in the chosen
-#' `background` subset.
+#' `subset`.
 #'
 #' @return Invisibly returns `x`.
 #'
@@ -240,12 +265,12 @@ print.mlpp_explanation <- function(x, ...) {
 
 #' Plot TreeSHAP Explanations
 #'
-#' Visualizes feature importance barplots or partial dependence scatter plots
-#' derived from TreeSHAP values.
+#' Visualizes feature importance barplots or SHAP dependence plots derived from
+#' TreeSHAP values.
 #'
 #' @param x An `mlpp_explanation` object.
 #' @param type Type of plot: `"importance"` for global mean absolute SHAP barplot, or
-#'   `"dependence"` for feature dependence curve. Default is `"importance"`.
+#'   `"dependence"` for SHAP dependence plot. Default is `"importance"`.
 #' @param feature Name of feature to plot when `type = "dependence"`. Defaults to
 #'   the most important feature.
 #' @param ... Additional arguments passed to base plotting functions.
@@ -306,7 +331,7 @@ plot.mlpp_explanation <- function(x, type = c("importance", "dependence"), featu
       stop(sprintf("Feature '%s' not found in explanation data.", feature), call. = FALSE)
     }
 
-    feat_x <- x$data[[feature]]
+    feat_x <- if (is.matrix(x$data)) x$data[, feature] else x$data[[feature]]
     shap_y <- x$shap[, feature]
 
     if (is.factor(feat_x) || is.character(feat_x)) {
