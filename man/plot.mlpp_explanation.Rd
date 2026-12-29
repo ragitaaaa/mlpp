@@ -10,7 +10,7 @@
 \item{x}{An \code{mlpp_explanation} object.}
 
 \item{type}{Type of plot: \code{"importance"} for global mean absolute SHAP barplot, or
-\code{"dependence"} for feature dependence curve. Default is \code{"importance"}.}
+\code{"dependence"} for SHAP dependence plot. Default is \code{"importance"}.}
 
 \item{feature}{Name of feature to plot when \code{type = "dependence"}. Defaults to
 the most important feature.}
@@ -21,8 +21,8 @@ the most important feature.}
 Invisibly returns \code{x}.
 }
 \description{
-Visualizes feature importance barplots or partial dependence scatter plots
-derived from TreeSHAP values.
+Visualizes feature importance barplots or SHAP dependence plots derived from
+TreeSHAP values.
 }
 \details{
 When \code{type = "importance"}, draws a horizontal barplot of mean absolute SHAP

@@ -19,8 +19,9 @@ Invisibly returns \code{TRUE} on success.
 }
 \description{
 Automatically creates an isolated virtual environment (\code{"r-mlpp"}) and
-installs the required Python dependencies: \code{numpy}, \code{scipy}, \code{pandas},
-\code{xgboost}, \code{lightgbm}, and \code{catboost}.
+installs the required Python dependencies (Python >= 3.9 recommended):
+\code{numpy}, \code{scipy}, \code{pandas}, \code{xgboost} (>= 2.0), \code{lightgbm} (>= 4.0), and
+\code{catboost} (>= 1.2).
 }
 \details{
 Installs the Python packages needed by \code{\link[=fit_gbpp]{fit_gbpp()}} and \code{\link[=explain_mlpp]{explain_mlpp()}}.

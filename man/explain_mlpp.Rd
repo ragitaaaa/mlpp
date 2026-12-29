@@ -4,16 +4,27 @@
 \alias{explain_mlpp}
 \title{Extract Model Explanations (SHAP)}
 \usage{
-explain_mlpp(object, data, background = c("quadrature", "events", "all"), ...)
+explain_mlpp(
+  object,
+  data,
+  subset = c("quadrature", "events", "all"),
+  baseline = NULL,
+  ...
+)
 }
 \arguments{
 \item{object}{A fitted \code{mlpp_model} object.}
 
 \item{data}{An \code{mlpp_data} object whose observations are to be explained.}
 
-\item{background}{Character string specifying which subset of \code{data} rows
+\item{subset}{Character string specifying which subset of \code{data} rows
 to evaluate: \code{"quadrature"} (default, dummy points \code{y == 0}), \code{"events"}
 (observed event points \code{y == 1}), or \code{"all"} (all rows).}
+
+\item{baseline}{Optional numeric scalar or vector (matching \code{nrow(data$X)} or
+the selected \code{subset} length) overriding the model's stored baseline offset.
+Required when \code{object} was fitted with an observation-specific vector
+\code{baseline} to guarantee explicit row alignment.}
 
 \item{...}{Additional arguments (currently unused).}
 }
@@ -27,19 +38,21 @@ A list of class \code{"mlpp_explanation"} containing:
 Extracts exact tree-path-dependent Shapley Additive Explanations (TreeSHAP)
 on the additive log-intensity (link) scale from a fitted \code{mlpp_model},
 including the model baseline offset so that \code{rowSums(shap) + bias} equals
-\code{predict(object, res$data, type = "link")}.
+\code{predict(object, res$data, type = "link")} (or
+\code{predict(object, res$data, type = "link", baseline = ...)} when a custom
+\code{baseline} override is supplied).
 }
 \details{
 Note that TreeSHAP computes tree-path conditional expectations over the
 fitted splits rather than interventional expectations against an external
-background sample; the \code{background} argument selects which subset of \code{data}
-observations (\code{"quadrature"}, \code{"events"}, or \code{"all"}) is evaluated and returned.
+background distribution; the \code{subset} argument selects which subset of \code{data}
+rows (\code{"quadrature"}, \code{"events"}, or \code{"all"}) is evaluated and explained.
 
 TreeSHAP decomposes each observation's predicted log-intensity \eqn{\hat{\eta}(u)}
 into an intercept term \code{bias} plus exact feature attributions \eqn{\phi_j(u)}
 satisfying
 \deqn{\hat{\eta}(u) = \mathrm{bias}(u) + \sum_{j=1}^{p} \phi_j(u).}
-Subsetting via \code{background} selects which rows of \code{data} are evaluated without
+Subsetting via \code{subset} selects which rows of \code{data} are evaluated without
 altering the tree-path conditioning embedded in the fitted trees.
 }
 \examples{
@@ -51,7 +64,7 @@ if (requireNamespace("spatstat.random", quietly = TRUE) &&
   cov_x <- spatstat.geom::as.im(function(x, y) x, W = win)
   dat <- prepare_mlpp(pts, covariates = list(x = cov_x), nd = 16L)
   fit <- fit_gbpp(dat, engine = "xgboost", objective = "poisson", n_trees = 10L)
-  exp_obj <- explain_mlpp(fit, dat, background = "events")
+  exp_obj <- explain_mlpp(fit, dat, subset = "events")
   print(exp_obj)
 }
 }

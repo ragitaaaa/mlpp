@@ -1,20 +1,28 @@
 #' mlpp: Machine Learning for Point Processes
 #'
-#' Provides spatial point process modeling via machine learning methods
-#' (currently supporting gradient boosted decision trees) on planar windows
-#' (`ppp`) and linear networks (`lpp`), integrating `spatstat` quadrature schemes
-#' and interaction diagnostics with Python boosting backends (`xgboost`, `lightgbm`,
-#' `catboost`) through `reticulate`.
+#' Fits machine learning models for inhomogeneous spatial point process intensity
+#' functions (currently supporting gradient boosted decision trees via
+#' [fit_gbpp()]) on planar windows (`ppp`) and linear networks (`lpp`), integrating
+#' `spatstat` quadrature schemes and interaction diagnostics with Python boosting
+#' backends (`xgboost`, `lightgbm`, `catboost`) through `reticulate`.
 #'
 #' @details
-#' Main entry points in the package workflow:
+#' Note that `mlpp` estimates first-order spatial intensity functions
+#' \eqn{\lambda(u)} on planar windows or linear networks rather than the complete
+#' finite point process probability distribution. Main entry points in the
+#' package workflow:
+#' - **Python backend setup**: [install_mlpp_python()], [check_mlpp_python()].
 #' - **Data preparation**: [prepare_mlpp()], [mlpp_data()].
 #' - **Weights & interaction**: [attach_weights()], [attach_interaction()].
-#' - **Model fitting & prediction**: [fit_gbpp()], [predict.mlpp_model()],
-#'   [plot.mlpp_model()], [save_mlpp()], [load_mlpp()].
-#' - **Evaluation, cross-validation & explainability**: [eval_mlpp()], [cv_mlpp()],
-#'   [explain_mlpp()].
-#' - **Python backend setup**: [install_mlpp_python()], [check_mlpp_python()].
+#' - **Model fitting, prediction & persistence**: [fit_gbpp()],
+#'   [predict.mlpp_model()], [plot.mlpp_model()], [save_mlpp()], [load_mlpp()].
+#' - **Evaluation, cross-validation & explainability**: [eval_mlpp()],
+#'   [cv_mlpp()], [explain_mlpp()].
+#'
+#' **Python backend requirements**: Requires Python (>= 3.9) with `numpy`,
+#' `scipy`, `pandas`, and at least one boosting backend (`xgboost >= 2.0`,
+#' `lightgbm >= 4.0`, `catboost >= 1.2`). Calling `mlpp` without Python or a
+#' requested engine raises an informative error pointing to [install_mlpp_python()].
 #'
 #' @references
 #' Baddeley, A., Rubak, E., & Turner, R. (2015). *Spatial Point Patterns:
@@ -56,8 +64,20 @@
 #' @seealso [prepare_mlpp()], [mlpp_data()], [fit_gbpp()], [cv_mlpp()],
 #'   [explain_mlpp()]
 #'
+#' @examples
+#' if (requireNamespace("spatstat.random", quietly = TRUE) &&
+#'     reticulate::py_available() &&
+#'     reticulate::py_module_available("xgboost")) {
+#'   win <- spatstat.geom::square(1)
+#'   cov_x <- spatstat.geom::as.im(function(x, y) x, W = win)
+#'   cov_y <- spatstat.geom::as.im(function(x, y) y, W = win)
+#'   pts <- spatstat.random::rpoispp(function(x, y) 80 * exp(1.2 * (x - 0.5)), win = win)
+#'   dat <- prepare_mlpp(pts, covariates = list(x = cov_x, y = cov_y), nd = 24L)
+#'   fit <- fit_gbpp(dat, engine = "xgboost", objective = "poisson", n_trees = 15L)
+#'   eval_mlpp(fit, dat)
+#' }
+#'
 #' @importFrom stats complete.cases predict sd
-#' @keywords internal
 "_PACKAGE"
 
 ## usethis namespace: start

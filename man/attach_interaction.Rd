@@ -55,17 +55,34 @@ a planar domain (\code{type = "planar"}) or linear network (\code{type = "networ
 attaches the resulting vector to \code{data$interaction_integral}.
 }
 \details{
-For planar data (\code{data$type == "planar"}), estimates the inhomogeneous Ripley's
-K-function via \code{\link[spatstat.explore:Kinhom]{spatstat.explore::Kinhom()}} at distance \code{rmax} and computes
+For planar data (\code{data$type == "planar"}), under a second-order
+intensity-reweighted stationary (SOIRS) spatial point process assumption with
+negligible correlation beyond distance \code{rmax}, estimates the inhomogeneous
+Ripley's K-function via \code{\link[spatstat.explore:Kinhom]{spatstat.explore::Kinhom()}} at distance \code{rmax} and
+computes the global spatial interaction integral
 \deqn{A = \hat{K}_{\mathrm{inhom}}(r_{\max}) - \pi r_{\max}^2,}
-recycled across all quadrature points in \code{data}.
+recycled across all quadrature points in \code{data}. Note that border or
+translation edge corrections assume boundary-corrected stationarity of the
+pair correlation (\code{"isotropic"} falls back to \code{"translate"} on pixel-mask
+windows).
 
 For linear network data (\code{data$type == "network"}), estimates the pair
 correlation \eqn{\hat{g}(r)} on \verb{[0, rmax]} using \code{\link[spatstat.linnet:linearpcf]{spatstat.linnet::linearpcf()}}
 when \code{lambda = NULL} or \code{\link[spatstat.linnet:linearpcfinhom]{spatstat.linnet::linearpcfinhom()}} when \code{lambda} is
-provided, sets \eqn{g(r) = 1} for \eqn{r > r_{\max}}, and evaluates the
+provided (using Ang's geometrically corrected estimator when \code{correction = "Ang"}),
+truncates \eqn{g(r) = 1} for \eqn{r > r_{\max}}, and evaluates the
 location-specific integral at every quadrature point \eqn{u \in \mathcal{L}}:
 \deqn{A(u) = \int_{\mathcal{L}} [g(d_{\mathcal{L}}(u, s)) - 1]\, d\ell(s).}
+
+Iteratively weighted objectives (\code{"iterative_poisson"}, \code{"iterative_logistic"})
+assume \eqn{1 + \lambda_i A_i > 0}: globally inadmissible inputs where all
+observations satisfy \eqn{1 + \lambda_i A_i \le 0} at the initial baseline are
+rejected by \code{\link[=fit_gbpp]{fit_gbpp()}}, while isolated local fluctuations are safeguarded by
+the \code{1e-4} denominator floor during tree updates. Admissible negative
+integrals correspond to moderate inhibition/regularity satisfying
+\eqn{A_i > -1/\lambda_i}. Also records the estimation specification in
+\code{data$metadata$interaction_spec} so \code{\link[=cv_mlpp]{cv_mlpp()}} can recompute training-only
+interaction integrals when \code{lambda = NULL}.
 }
 \examples{
 if (requireNamespace("spatstat.random", quietly = TRUE)) {

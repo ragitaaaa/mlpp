@@ -7,7 +7,7 @@
 prepare_mlpp(
   x,
   covariates = list(),
-  nd = 1000L,
+  nd = NULL,
   quadrature_method = c("berman_turner", "logistic"),
   dummytype = c("grid", "poisson"),
   objective = NULL,
@@ -27,11 +27,14 @@ prepare_mlpp(
 domain. Numeric and factor/categorical covariates are supported. Ignored or
 treated as \code{X} fallback when \code{x} is a \code{quad} scheme.}
 
-\item{nd}{Positive integer quadrature resolution parameter. For planar \code{ppp},
-the number of dummy points along each coordinate axis (\verb{nd x nd} grid, so
-values such as \code{32L}--\code{128L} are typical for 2D grids). For linear network
-\code{lpp}, determines equal spacing \verb{eps = |L| / nd} across total network
-length \verb{|L|} in \code{\link[spatstat.linnet:linequad]{spatstat.linnet::linequad()}}. Default is \code{1000L}.}
+\item{nd}{Positive integer quadrature resolution parameter, or \code{NULL} (default)
+to use domain-specific defaults: \code{64L} for planar \code{ppp} (a \verb{64 x 64} grid of
+up to 4,096 dummy points) and \code{1000L} for linear network \code{lpp} (equal spacing
+\verb{eps = |L| / nd} across total network length \verb{|L|} in
+\code{\link[spatstat.linnet:linequad]{spatstat.linnet::linequad()}}). Since planar quadrature size scales quadratically
+(\eqn{O(nd^2)}) while network quadrature scales linearly (\eqn{O(nd)}), using
+\code{nd = 1000L} on a planar domain generates roughly \eqn{10^6} dummy points; the
+domain-specific \code{NULL} default avoids unintended memory/runtime overhead.}
 
 \item{quadrature_method}{Planar quadrature construction method: \code{"berman_turner"}
 (default, uses \code{\link[spatstat.geom:quadscheme]{spatstat.geom::quadscheme()}}) or \code{"logistic"} (uses

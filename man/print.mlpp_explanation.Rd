@@ -22,7 +22,7 @@ feature importance ranked by mean absolute SHAP value on the log-intensity scale
 Ranks predictors in descending order of
 \eqn{n_{\mathrm{eval}}^{-1}\sum_{i=1}^{n_{\mathrm{eval}}} |\phi_{ij}|}, where
 \eqn{n_{\mathrm{eval}}} is the number of evaluated rows in the chosen
-\code{background} subset.
+\code{subset}.
 }
 \examples{
 exp_demo <- structure(

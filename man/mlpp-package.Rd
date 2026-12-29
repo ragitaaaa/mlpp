@@ -6,23 +6,45 @@
 \alias{mlpp-package}
 \title{mlpp: Machine Learning for Point Processes}
 \description{
-Provides spatial point process modeling via machine learning methods
-(currently supporting gradient boosted decision trees) on planar windows
-(\code{ppp}) and linear networks (\code{lpp}), integrating \code{spatstat} quadrature schemes
-and interaction diagnostics with Python boosting backends (\code{xgboost}, \code{lightgbm},
-\code{catboost}) through \code{reticulate}.
+Fits machine learning models for inhomogeneous spatial point process intensity
+functions (currently supporting gradient boosted decision trees via
+\code{\link[=fit_gbpp]{fit_gbpp()}}) on planar windows (\code{ppp}) and linear networks (\code{lpp}), integrating
+\code{spatstat} quadrature schemes and interaction diagnostics with Python boosting
+backends (\code{xgboost}, \code{lightgbm}, \code{catboost}) through \code{reticulate}.
 }
 \details{
-Main entry points in the package workflow:
+Note that \code{mlpp} estimates first-order spatial intensity functions
+\eqn{\lambda(u)} on planar windows or linear networks rather than the complete
+finite point process probability distribution. Main entry points in the
+package workflow:
 \itemize{
+\item \strong{Python backend setup}: \code{\link[=install_mlpp_python]{install_mlpp_python()}}, \code{\link[=check_mlpp_python]{check_mlpp_python()}}.
 \item \strong{Data preparation}: \code{\link[=prepare_mlpp]{prepare_mlpp()}}, \code{\link[=mlpp_data]{mlpp_data()}}.
 \item \strong{Weights & interaction}: \code{\link[=attach_weights]{attach_weights()}}, \code{\link[=attach_interaction]{attach_interaction()}}.
-\item \strong{Model fitting & prediction}: \code{\link[=fit_gbpp]{fit_gbpp()}}, \code{\link[=predict.mlpp_model]{predict.mlpp_model()}},
-\code{\link[=plot.mlpp_model]{plot.mlpp_model()}}, \code{\link[=save_mlpp]{save_mlpp()}}, \code{\link[=load_mlpp]{load_mlpp()}}.
-\item \strong{Evaluation, cross-validation & explainability}: \code{\link[=eval_mlpp]{eval_mlpp()}}, \code{\link[=cv_mlpp]{cv_mlpp()}},
-\code{\link[=explain_mlpp]{explain_mlpp()}}.
-\item \strong{Python backend setup}: \code{\link[=install_mlpp_python]{install_mlpp_python()}}, \code{\link[=check_mlpp_python]{check_mlpp_python()}}.
+\item \strong{Model fitting, prediction & persistence}: \code{\link[=fit_gbpp]{fit_gbpp()}},
+\code{\link[=predict.mlpp_model]{predict.mlpp_model()}}, \code{\link[=plot.mlpp_model]{plot.mlpp_model()}}, \code{\link[=save_mlpp]{save_mlpp()}}, \code{\link[=load_mlpp]{load_mlpp()}}.
+\item \strong{Evaluation, cross-validation & explainability}: \code{\link[=eval_mlpp]{eval_mlpp()}},
+\code{\link[=cv_mlpp]{cv_mlpp()}}, \code{\link[=explain_mlpp]{explain_mlpp()}}.
 }
+
+\strong{Python backend requirements}: Requires Python (>= 3.9) with \code{numpy},
+\code{scipy}, \code{pandas}, and at least one boosting backend (\code{xgboost >= 2.0},
+\code{lightgbm >= 4.0}, \code{catboost >= 1.2}). Calling \code{mlpp} without Python or a
+requested engine raises an informative error pointing to \code{\link[=install_mlpp_python]{install_mlpp_python()}}.
+}
+\examples{
+if (requireNamespace("spatstat.random", quietly = TRUE) &&
+    reticulate::py_available() &&
+    reticulate::py_module_available("xgboost")) {
+  win <- spatstat.geom::square(1)
+  cov_x <- spatstat.geom::as.im(function(x, y) x, W = win)
+  cov_y <- spatstat.geom::as.im(function(x, y) y, W = win)
+  pts <- spatstat.random::rpoispp(function(x, y) 80 * exp(1.2 * (x - 0.5)), win = win)
+  dat <- prepare_mlpp(pts, covariates = list(x = cov_x, y = cov_y), nd = 24L)
+  fit <- fit_gbpp(dat, engine = "xgboost", objective = "poisson", n_trees = 15L)
+  eval_mlpp(fit, dat)
+}
+
 }
 \references{
 Baddeley, A., Rubak, E., & Turner, R. (2015). \emph{Spatial Point Patterns:
@@ -74,4 +96,3 @@ Authors:
 }
 
 }
-\keyword{internal}

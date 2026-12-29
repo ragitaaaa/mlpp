@@ -9,7 +9,8 @@ eval_mlpp(
   data = NULL,
   quadrature_weight = NULL,
   metric = c("all", "loglik", "deviance"),
-  p_scale = 1
+  p_scale = 1,
+  baseline = NULL
 )
 }
 \arguments{
@@ -31,6 +32,11 @@ response vector \code{y} (\code{1} for events, \code{0} for dummy points).}
 \item{p_scale}{Positive numeric thinning retention probability used when
 evaluating thinned test sets (e.g., \code{1 / folds} in \code{\link[=cv_mlpp]{cv_mlpp()}}). Default
 is \code{1}.}
+
+\item{baseline}{Optional numeric scalar or vector forwarded to
+\code{\link[=predict.mlpp_model]{predict.mlpp_model()}} when \code{x} is an \code{mlpp_model} (required when the model
+was fitted with an observation-specific vector \code{baseline}). Ignored when \code{x}
+is a numeric intensity vector.}
 }
 \value{
 A named numeric vector \code{c(loglik = ..., deviance = ...)} when
@@ -44,9 +50,9 @@ an \code{mlpp_data} object or raw prediction, response, and quadrature-weight
 vectors.
 }
 \details{
-Approximates the inhomogeneous Poisson point process log-likelihood and
-Berman-Turner GLM deviance over \eqn{N = n + m} quadrature points with
-weights \eqn{v_i}:
+Evaluates an intensity-based criterion: the inhomogeneous Poisson point
+process composite/pseudo log-likelihood and Berman-Turner Poisson deviance
+over \eqn{N = n + m} quadrature points with weights \eqn{v_i}:
 \deqn{
 \ell(\hat{\lambda}) = \sum_{i:\, y_i = 1} \log(p_{\mathrm{scale}}\,\hat{\lambda}_i)
   - \sum_{i=1}^{N} v_i \, p_{\mathrm{scale}} \, \hat{\lambda}_i,
@@ -56,8 +62,14 @@ D(\hat{\lambda}) = 2 \left(
   -\sum_{i:\, y_i = 1} \log(\mu_i) - \sum_{i=1}^{N} (y_i - \mu_i)
 \right), \qquad \mu_i = v_i \, p_{\mathrm{scale}} \, \hat{\lambda}_i.
 }
-Positive floors (\code{1e-15}) are applied to scaled predicted intensities and
-event quadrature weights \code{v[y == 1]} to guard against undefined logarithms.
+For non-Poisson processes (e.g., Gibbs or clustered patterns), this criterion
+measures first-order intensity fit rather than the full point-process
+likelihood. Because Poisson deviance depends on the individual quadrature
+weights \eqn{v_i} at events, deviance comparisons across models or datasets
+require compatible quadrature schemes (whereas log-likelihood differences
+converge as quadrature refines). Positive floors (\code{1e-15}) are applied to
+scaled predicted intensities and event quadrature weights \code{v[y == 1]} to
+guard against undefined logarithms.
 }
 \examples{
 y <- c(1, 0, 0)

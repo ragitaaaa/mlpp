@@ -12,6 +12,7 @@
   pts = NULL,
   eps = NULL,
   dimyx = NULL,
+  baseline = NULL,
   ...
 )
 }
@@ -34,6 +35,10 @@ Default is \code{NULL}.}
 
 \item{dimyx}{Spatial grid dimensions for planar \code{im} predictions. Default is \code{NULL}.}
 
+\item{baseline}{Optional numeric scalar (or raster-aligned vector for planar
+\code{im}) forwarded to \code{\link[=predict.mlpp_model]{predict.mlpp_model()}} when \code{x} was fitted with an
+observation-specific vector \code{baseline}. Default is \code{NULL}.}
+
 \item{...}{Additional graphical arguments passed to \code{spatstat.geom::plot.im}
 or \code{spatstat.linnet::plot.linim}.}
 }
@@ -47,8 +52,10 @@ Generates a spatial intensity or log-intensity (\code{link}) surface map using t
 }
 \details{
 Evaluates predictions across planar pixel grids (\code{im}) or linear networks
-(\code{linim}) directly on the requested scale (\code{"intensity"} or \code{"link"}) without
-post-hoc exponentiation truncation, then renders the resulting spatial image.
+(\code{linim}) via \code{\link[=predict.mlpp_model]{predict.mlpp_model()}}: when \code{type = "link"}, returns exact
+unclamped log-intensities; when \code{type = "intensity"}, clamps the link to
+\verb{[-50, 50]} prior to exponentiation to match \code{\link[=predict.mlpp_model]{predict.mlpp_model()}} and
+guard against floating-point overflow. Then renders the spatial image.
 }
 \examples{
 if (requireNamespace("spatstat.random", quietly = TRUE) &&

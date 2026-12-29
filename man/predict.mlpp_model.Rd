@@ -8,6 +8,7 @@
   object,
   newdata,
   type = c("link", "intensity", "raw", "im", "linim"),
+  baseline = NULL,
   ...
 )
 }
@@ -19,7 +20,7 @@
 \item A \code{data.frame} or numeric \code{matrix} of covariate values evaluated at
 specific locations (for \code{type} in \code{"link"}, \code{"intensity"}, \code{"raw"}).
 \item A named list of \code{spatstat.geom::im} objects (or an \code{owin} window) for
-2D continuous planar evaluation (for \code{type = "im"}).
+planar evaluation (for \code{type = "im"}).
 \item A named list of \code{spatstat.linnet::linim} or \code{linfun} objects (or a
 \code{linnet} network) for linear network evaluation (for \code{type = "linim"}).
 }}
@@ -32,12 +33,20 @@ specific locations (for \code{type} in \code{"link"}, \code{"intensity"}, \code{
 \item \code{"raw"}: The raw ensemble contribution
 \eqn{\hat{F}(z(u)) = \sum_{k=1}^{K} f_k(z(u))} without baseline offset
 \eqn{\eta_0}.
-\item \code{"im"}: A continuous 2D pixel image (\code{spatstat.geom::im}) across a planar
-window (supports \code{scale = c("intensity", "link")}, \code{eps}, and \code{dimyx} via \code{...}).
+\item \code{"im"}: A continuous planar pixel image (\code{spatstat.geom::im}; supports
+\code{scale = c("intensity", "link")}, \code{eps}, and \code{dimyx} via \code{...}).
 \item \code{"linim"}: A continuous linear network pixel image
-(\code{spatstat.linnet::linim}) across a network (supports
-\code{scale = c("intensity", "link")} and \code{eps} via \code{...}).
+(\code{spatstat.linnet::linim}; supports \code{scale = c("intensity", "link")} and
+\code{eps} via \code{...}).
 }}
+
+\item{baseline}{Optional numeric scalar or vector (matching \code{nrow(newdata)})
+overriding the model's stored baseline offset \eqn{\eta_0}. Required when
+\code{object} was fitted with an observation-specific vector \code{baseline} and
+\code{type != "raw"}, preventing accidental positional misalignment when rows are
+reordered or subsetted. Note that \code{type = "linim"} accepts a scalar
+\code{baseline} only because \code{spatstat.linnet::as.linim.linfun()} probes the
+prediction function at a single point prior to raster evaluation.}
 
 \item{...}{Additional arguments passed to spatial rasterizers (\code{eps}, \code{dimyx},
 \code{scale = c("intensity", "link")} when \code{type} is \code{"im"} or \code{"linim"}) or to
@@ -58,19 +67,20 @@ domains.
 Given fitted tree predictions \eqn{\hat{F}(z(u)) = \sum_{k=1}^{K} f_k(z(u))}
 and baseline offset \eqn{\eta_0}, \code{predict.mlpp_model()} returns:
 \itemize{
-\item \code{"link"}: \eqn{\hat{\eta}(u) = \eta_0 + \hat{F}(z(u))};
-\item \code{"intensity"}: \eqn{\hat{\lambda}(u) = \exp(\hat{\eta}(u))}, clamped to
-\verb{[-50, 50]} on the link scale to avoid floating-point overflow;
+\item \code{"link"}: exact \eqn{\hat{\eta}(u) = \eta_0 + \hat{F}(z(u))} without
+clamping;
+\item \code{"intensity"}: \eqn{\hat{\lambda}(u) = \exp(\hat{\eta}(u))}, clamping
+\eqn{\hat{\eta}(u)} to \verb{[-50, 50]} before exponentiation to prevent
+floating-point overflow;
 \item \code{"raw"}: \eqn{\hat{F}(z(u))} without the baseline offset;
-\item \code{"im"} / \code{"linim"}: spatially mapped predictions on planar pixel grids or
-linear network pixel grids (\code{scale = "intensity"} by default, or \code{"link"}).
+\item \code{"im"} / \code{"linim"}: spatially mapped predictions on planar or linear network
+pixel grids (\code{scale = "intensity"} clamps to \verb{[-50, 50]} prior to \code{exp()};
+\code{scale = "link"} returns unclamped \eqn{\hat{\eta}(u)} directly).
 }
 
 Categorical columns are aligned automatically against the factor levels recorded
 at training time (\code{attr(object, "factor_levels")}), raising an error on unseen
-levels. Models fitted with an observation-specific vector \code{baseline} require
-\code{nrow(newdata) == length(baseline)} for \code{type} in \code{"link"}, \code{"intensity"},
-\code{"im"}, or \code{"linim"} (use \code{type = "raw"} for arbitrary subsets).
+levels.
 }
 \examples{
 if (requireNamespace("spatstat.random", quietly = TRUE) &&

@@ -52,25 +52,42 @@ and \code{deviance_sd} computed across the \code{V} held-out thinning folds.}
 }
 \description{
 Evaluates spatial point process gradient boosted models using independent
-stochastic thinning. By independently dividing the observed events into \code{V}
-folds and retaining the full spatial quadrature dummy points in all folds,
-this method produces mathematically exact out-of-sample sub-processes
-while recomputing fold quadrature weights so total spatial domain measure
-(\eqn{|W|} or \eqn{|\mathcal{L}|}) is conserved.
+multinomial stochastic thinning. By independently assigning each observed
+event to one of \code{V} folds with probability \code{1 / V} while retaining the full
+spatial quadrature dummy points in all folds, this method constructs
+theoretically valid thinning sub-processes and recomputes fold quadrature
+weights so total spatial domain measure (\eqn{|W|} or \eqn{|\mathcal{L}|})
+is conserved.
 }
 \details{
-Under \eqn{V}-fold stochastic thinning (Cronie et al., 2024), observed events
-(\code{y == 1}, requiring at least \code{folds} events) are randomly partitioned into
-\eqn{V} balanced folds while retaining all spatial quadrature dummy points
-(\code{y == 0}) in every fold. For fold \eqn{v}, the held-out test pattern
-corresponds to retention probability \eqn{p_{\mathrm{test}} = 1/V} and the
-training pattern has retention probability \eqn{p_{\mathrm{train}} = (V-1)/V}.
+Under independent \eqn{V}-fold stochastic thinning (Cronie et al., 2024),
+each observed event (\code{y == 1}) is independently marked with fold label
+\eqn{F_i \sim \mathrm{Uniform}\{1, \dots, V\}} (marginal fold counts
+\eqn{N_v \sim \mathrm{Binomial}(n, 1/V)}), while all spatial quadrature dummy
+points (\code{y == 0}) are retained in every fold. For fold \eqn{v}, the held-out
+test pattern corresponds to retention probability \eqn{p_{\mathrm{test}} = 1/V}
+and the training pattern has retention probability
+\eqn{p_{\mathrm{train}} = (V-1)/V}. Note that independent marking makes
+training and validation patterns independent under a Poisson process; for
+non-Poisson processes, residual second-order dependence between folds may
+remain. Empty held-out test folds are evaluated cleanly (\code{y} has 0 events),
+and empty training folds emit a warning and return \code{NA} for that fold.
 
 Quadrature weights \eqn{v_i} for training and test sub-datasets are recomputed
 cleanly (preserving total window area or linear network length
 \eqn{\sum_i v_i}; hence \code{data$quadrature_weight} is required for held-out
-evaluation regardless of the training \code{objective}). The fitted training
-log-intensity baseline is shifted by
+evaluation regardless of the training \code{objective}). Because dummy points are
+fixed across folds, dummy intensities \eqn{\delta_i} remain valid for the
+held-out and training subsets. When \code{objective} is \code{"iterative_poisson"} or
+\code{"iterative_logistic"} and \code{data$metadata$interaction_spec} was recorded by
+\code{\link[=attach_interaction]{attach_interaction()}} with \code{lambda = NULL}, the training fold interaction
+integral is automatically recomputed from training events only so validation
+events do not leak into training weights. Note that externally supplied
+\code{statistical_weight} or \code{lambda} arguments are subsetted per fold; to prevent
+data leakage when using pilot-estimated weights, ensure any nuisance model is
+either independent of the pattern or kept out of the fold evaluation.
+
+The fitted training log-intensity is adjusted by
 \eqn{-\log(p_{\mathrm{train}}) = \log(V / (V - 1))} to recover the full
 unthinned intensity \eqn{\hat{\lambda}(u)}, and \code{\link[=eval_mlpp]{eval_mlpp()}} scales predicted
 intensity by \code{p_scale = 1 / V} so held-out test metrics are evaluated at the
