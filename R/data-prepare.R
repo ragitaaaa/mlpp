@@ -12,11 +12,14 @@
 #'   `linim`/`linfun` objects (when `x` is an `lpp`) covering the observation
 #'   domain. Numeric and factor/categorical covariates are supported. Ignored or
 #'   treated as `X` fallback when `x` is a `quad` scheme.
-#' @param nd Positive integer quadrature resolution parameter. For planar `ppp`,
-#'   the number of dummy points along each coordinate axis (`nd x nd` grid, so
-#'   values such as `32L`--`128L` are typical for 2D grids). For linear network
-#'   `lpp`, determines equal spacing `eps = |L| / nd` across total network
-#'   length `|L|` in [spatstat.linnet::linequad()]. Default is `1000L`.
+#' @param nd Positive integer quadrature resolution parameter, or `NULL` (default)
+#'   to use domain-specific defaults: `64L` for planar `ppp` (a `64 x 64` grid of
+#'   up to 4,096 dummy points) and `1000L` for linear network `lpp` (equal spacing
+#'   `eps = |L| / nd` across total network length `|L|` in
+#'   [spatstat.linnet::linequad()]). Since planar quadrature size scales quadratically
+#'   (\eqn{O(nd^2)}) while network quadrature scales linearly (\eqn{O(nd)}), using
+#'   `nd = 1000L` on a planar domain generates roughly \eqn{10^6} dummy points; the
+#'   domain-specific `NULL` default avoids unintended memory/runtime overhead.
 #' @param quadrature_method Planar quadrature construction method: `"berman_turner"`
 #'   (default, uses [spatstat.geom::quadscheme()]) or `"logistic"` (uses
 #'   [spatstat.geom::quadscheme.logi()]). Automatically aligned when `objective`
@@ -112,7 +115,7 @@
 prepare_mlpp <- function(
   x,
   covariates = list(),
-  nd = 1000L,
+  nd = NULL,
   quadrature_method = c("berman_turner", "logistic"),
   dummytype = c("grid", "poisson"),
   objective = NULL,
@@ -176,7 +179,7 @@ prepare_mlpp <- function(
 .prep_planar <- function(
   point_pattern,
   covariates = list(),
-  nd = 1000L,
+  nd = NULL,
   quadrature_method = c("berman_turner", "logistic"),
   dummytype = c("grid", "poisson"),
   missing_qm = FALSE,
@@ -185,6 +188,9 @@ prepare_mlpp <- function(
   interaction_integral = NULL,
   ...
 ) {
+  if (is.null(nd)) {
+    nd <- 64L
+  }
   if (!is.list(covariates)) {
     stop("`covariates` must be a list of `im` objects.", call. = FALSE)
   }
@@ -318,11 +324,14 @@ prepare_mlpp <- function(
 .prep_net <- function(
   point_pattern,
   covariates = list(),
-  nd = 1000L,
+  nd = NULL,
   statistical_weight = NULL,
   interaction_integral = NULL,
   ...
 ) {
+  if (is.null(nd)) {
+    nd <- 1000L
+  }
   if (!is.list(covariates)) {
     stop("`covariates` must be a list of `linim` or `linfun` objects.", call. = FALSE)
   }
@@ -488,7 +497,11 @@ prepare_mlpp <- function(
 
   dummy_intensity <- NULL
   if (objective %in% c("logistic", "weighted_logistic", "iterative_logistic")) {
-    dummy_intensity <- .dummy_intensity(Q)
+    dummy_intensity <- if (identical(type, "network") && is.null(Q$param$rho)) {
+      rep(.dummy_intensity(y, measure = quadrature_weight), length(y))
+    } else {
+      .dummy_intensity(Q)
+    }
   }
 
   win_obj <- if (type == "network") {

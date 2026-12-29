@@ -29,6 +29,11 @@
 
 #' Align, Validate, and Encode Features Consistently Across Fit & Predict
 #'
+#' Preserves native unordered categorical encodings across all backends:
+#' factors (`factor`) for XGBoost (`enable_categorical = TRUE`), 0-based
+#' integer codes (`0, 1, ...`) for LightGBM (`categorical_feature`), and
+#' character strings for CatBoost (`cat_features`).
+#'
 #' @keywords internal
 #' @noRd
 .encode_X <- function(
@@ -75,10 +80,12 @@
     if (!is.numeric(X)) {
       stop("Predictor matrix must be numeric.", call. = FALSE)
     }
-    if (engine == "catboost") {
-      return(as.data.frame(X, check.names = FALSE))
+    if (is.null(factor_levels)) {
+      if (engine == "catboost") {
+        return(as.data.frame(X, check.names = FALSE))
+      }
+      return(X)
     }
-    return(X)
   }
 
   out <- as.data.frame(X, check.names = FALSE)
@@ -105,12 +112,21 @@
       }
     }
 
-    if (engine %in% c("xgboost", "lightgbm")) {
+    if (engine == "xgboost") {
       if (has_saved) {
-        out[[col]] <- as.numeric(factor(ch, levels = lvls))
+        out[[col]] <- factor(ch, levels = lvls)
       } else if (is_cat) {
         lvls <- if (is.factor(v)) levels(v) else sort(unique(v[!is.na(v)]))
-        out[[col]] <- as.numeric(factor(as.character(v), levels = lvls))
+        out[[col]] <- factor(as.character(v), levels = lvls)
+      } else {
+        out[[col]] <- as.numeric(v)
+      }
+    } else if (engine == "lightgbm") {
+      if (has_saved) {
+        out[[col]] <- as.numeric(factor(ch, levels = lvls)) - 1
+      } else if (is_cat) {
+        lvls <- if (is.factor(v)) levels(v) else sort(unique(v[!is.na(v)]))
+        out[[col]] <- as.numeric(factor(as.character(v), levels = lvls)) - 1
       } else {
         out[[col]] <- as.numeric(v)
       }
@@ -124,9 +140,10 @@
 
 #' Initialize and Validate Baseline Log-Intensity Offset
 #'
-#' Computes the default baseline offset (`log(sum(y) / sum(quadrature_weight))`
-#' for Poisson objectives or `0.0` for logistic objectives) when `baseline` is
-#' `NULL`, and normalizes scalar or vector baselines across observations.
+#' Computes the homogeneous null-model intercept when `baseline` is `NULL`:
+#' `log(sum(w * y) / sum(w * v))` for Poisson objectives (unit `w` unless
+#' `"weighted_poisson"`), and the root of `sum(w * (plogis(eta0 - log(delta)) - y)) = 0`
+#' for logistic objectives (`log((n_ev / n_du) * delta)` when `delta` is constant).
 #'
 #' @keywords internal
 #' @noRd
@@ -134,13 +151,34 @@
   n <- nrow(data$X)
   if (is.null(baseline)) {
     if (objective %in% c("poisson", "weighted_poisson", "iterative_poisson")) {
-      lambda0 <- sum(data$y) / sum(data$quadrature_weight)
+      w_b <- if (objective == "weighted_poisson") data$statistical_weight else rep(1.0, n)
+      lambda0 <- sum(w_b * data$y) / sum(w_b * data$quadrature_weight)
       if (lambda0 <= 0 || !is.finite(lambda0)) {
         stop("Initial Poisson intensity must be positive and finite.", call. = FALSE)
       }
       baseline <- log(lambda0)
     } else {
-      baseline <- 0.0
+      w_b <- if (objective == "weighted_logistic") data$statistical_weight else rep(1.0, n)
+      n_ev <- sum(w_b * data$y)
+      n_du <- sum(w_b * (1 - data$y))
+      if (n_ev <= 0 || n_du <= 0) {
+        baseline <- 0.0
+      } else {
+        u_d <- unique(data$dummy_intensity)
+        if (length(u_d) == 1L) {
+          baseline <- log((n_ev / n_du) * u_d)
+        } else {
+          log_d <- log(data$dummy_intensity)
+          obj_fn <- function(eta0) sum(w_b * (stats::plogis(eta0 - log_d) - data$y))
+          f_lo <- obj_fn(-50.0)
+          f_hi <- obj_fn(50.0)
+          baseline <- if (is.finite(f_lo) && is.finite(f_hi) && f_lo * f_hi <= 0) {
+            stats::uniroot(obj_fn, interval = c(-50.0, 50.0), tol = 1e-10)$root
+          } else {
+            0.0
+          }
+        }
+      }
     }
   }
 
@@ -162,6 +200,73 @@
     attr_val = b_num,
     has_nonzero = any(vec != 0.0)
   )
+}
+
+#' Verify Iterative Interaction Integral Admissibility at Initial Baseline
+#'
+#' @keywords internal
+#' @noRd
+.check_iter_admissible <- function(eta_vec, A) {
+  lam0 <- exp(pmin(pmax(eta_vec, -50), 50))
+  denom0 <- 1 + lam0 * A
+  if (all(denom0 <= 0)) {
+    stop(
+      "Inadmissible `interaction_integral`: all ", length(denom0),
+      " observation(s) satisfy `1 + lambda * interaction_integral <= 0` ",
+      "(range = [", signif(min(denom0), 4), ", ", signif(max(denom0), 4),
+      "]). Iterative dependence weights require positive denominators.",
+      call. = FALSE
+    )
+  }
+  invisible(TRUE)
+}
+
+#' Fit Pure-R Intercept-Only Model When All Covariates Are Constant
+#'
+#' @keywords internal
+#' @noRd
+.fit_intercept <- function(data, engine, objective, params, baseline = NULL) {
+  .check_data(data, objective = objective)
+  bl <- .init_baseline(data, objective, baseline)
+
+  if (objective %in% c("iterative_poisson", "iterative_logistic")) {
+    .check_iter_admissible(bl$vec, data$interaction_integral)
+  }
+
+  obj_fn <- function(shift) {
+    sum(.ref_deriv(data, eta = bl$vec + shift, objective = objective, clamp = TRUE)$gradient)
+  }
+  f0 <- obj_fn(0.0)
+  leaf_val <- if (abs(f0) <= 1e-10) {
+    0.0
+  } else {
+    f_lo <- obj_fn(-60.0)
+    f_hi <- obj_fn(60.0)
+    if (is.finite(f_lo) && is.finite(f_hi) && f_lo * f_hi <= 0) {
+      stats::uniroot(obj_fn, interval = c(-60.0, 60.0), tol = 1e-10)$root
+    } else {
+      0.0
+    }
+  }
+
+  out <- structure(
+    list(intercept = leaf_val),
+    class = c(paste0("gbpp_", engine), "gbpp_model", "mlpp_model")
+  )
+  attr(out, "engine") <- engine
+  attr(out, "objective") <- objective
+  attr(out, "baseline") <- bl$attr_val
+  attr(out, "feature_names") <- colnames(data$X)
+  attr(out, "factor_levels") <- .factor_levels(data$X)
+  attr(out, "params") <- params
+  attr(out, "n_trees") <- 0L
+  attr(out, "intercept_only") <- TRUE
+  attr(out, "data_info") <- list(
+    n_obs = nrow(data$X),
+    n_events = sum(data$y == 1),
+    type = data$type
+  )
+  out
 }
 
 #' Attach Standard Metadata and Serialization Payload to a Fitted Model
@@ -249,7 +354,7 @@
 #' @keywords internal
 #' @noRd
 .unpack_model <- function(object) {
-  if (!inherits(object, "python.builtin.object")) {
+  if (isTRUE(attr(object, "intercept_only")) || !inherits(object, "python.builtin.object")) {
     return(object)
   }
 
@@ -268,7 +373,7 @@
     )
   }
 
-  .init_python()
+  .check_py_pkg(engine)
 
   restored <- switch(engine,
     xgboost = {
@@ -359,7 +464,7 @@ save_mlpp <- function(object, file) {
   }
 
   live_obj <- .unpack_model(object)
-  if (is.null(attr(live_obj, "serialized_model"))) {
+  if (!isTRUE(attr(live_obj, "intercept_only"))) {
     ser <- .pack_model(live_obj, attr(live_obj, "engine"))
     attr(live_obj, "serialized_model") <- ser$payload
     attr(live_obj, "serialized_format") <- ser$format
@@ -427,7 +532,7 @@ load_mlpp <- function(file) {
       return(cache[[engine]])
     }
 
-    .init_python()
+    .check_py_pkg(engine)
     mod_name <- paste0("gbpp_", engine)
     mod <- reticulate::import_from_path(
       module = mod_name,
@@ -456,15 +561,20 @@ load_mlpp <- function(file) {
   v = NULL,
   delta = NULL,
   w = NULL,
-  A = NULL
+  A = NULL,
+  init_eta = NULL
 ) {
   engine <- match.arg(engine)
   objective <- match.arg(objective)
-  .py_mod(engine)$make_objective(
+  args <- list(
     objective = objective,
     v = v,
     delta = delta,
     w = w,
     A = A
   )
+  if (engine == "catboost" && !is.null(init_eta)) {
+    args$init_eta <- init_eta
+  }
+  do.call(.py_mod(engine)$make_objective, args)
 }

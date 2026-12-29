@@ -13,15 +13,37 @@
     return(invisible(TRUE))
   }
 
-  python <- Sys.getenv("MLPP_PYTHON")
-  if (!nzchar(python)) {
-    python <- Sys.getenv("GBPP_PYTHON")
+  pkg_python <- Sys.getenv("MLPP_PYTHON")
+  pkg_var <- "MLPP_PYTHON"
+  if (!nzchar(pkg_python)) {
+    pkg_python <- Sys.getenv("GBPP_PYTHON")
+    pkg_var <- "GBPP_PYTHON"
   }
-  if (!nzchar(python)) {
-    python <- Sys.getenv("RETICULATE_PYTHON")
+  ret_python <- Sys.getenv("RETICULATE_PYTHON")
+
+  if (nzchar(pkg_python) && nzchar(ret_python)) {
+    p1 <- normalizePath(pkg_python, winslash = "/", mustWork = FALSE)
+    p2 <- normalizePath(ret_python, winslash = "/", mustWork = FALSE)
+    if (!identical(p1, p2)) {
+      stop(
+        paste0(
+          "Conflicting Python environment variables: `", pkg_var, "` = '",
+          pkg_python, "' differs from `RETICULATE_PYTHON` = '",
+          ret_python, "'. Set only one or point both to the same executable."
+        ),
+        call. = FALSE
+      )
+    }
   }
 
+  python <- if (nzchar(pkg_python)) pkg_python else ret_python
+
   if (!nzchar(python)) {
+    disc <- tryCatch(reticulate::py_discover_config(), error = function(e) NULL)
+    if (!is.null(disc) && !is.null(disc$forced) && nzchar(disc$forced)) {
+      return(invisible(TRUE))
+    }
+
     curr <- normalizePath(getwd(), winslash = "/", mustWork = FALSE)
     candidate <- NULL
 
@@ -53,8 +75,7 @@
           return(invisible(TRUE))
         }
       }
-      disc <- tryCatch(reticulate::py_discover_config(), error = function(e) NULL)
-      if (!is.null(disc) && nzchar(disc$python) && file.exists(disc$python)) {
+      if (!is.null(disc) && !is.null(disc$python) && nzchar(disc$python) && file.exists(disc$python)) {
         candidate <- disc$python
       }
     }
@@ -130,11 +151,28 @@
   )
 }
 
+#' Ensure Python and a required boosting package are available
+#'
+#' @keywords internal
+#' @noRd
+.check_py_pkg <- function(pkg) {
+  .init_python()
+  if (!reticulate::py_module_available(pkg)) {
+    stop(
+      "Python package '", pkg, "' is not available in the active Python ",
+      "environment. Install it via `install_mlpp_python()` or configure `MLPP_PYTHON`.",
+      call. = FALSE
+    )
+  }
+  invisible(TRUE)
+}
+
 #' Install Python Dependencies for mlpp
 #'
 #' Automatically creates an isolated virtual environment (`"r-mlpp"`) and
-#' installs the required Python dependencies: `numpy`, `scipy`, `pandas`,
-#' `xgboost`, `lightgbm`, and `catboost`.
+#' installs the required Python dependencies (Python >= 3.9 recommended):
+#' `numpy`, `scipy`, `pandas`, `xgboost` (>= 2.0), `lightgbm` (>= 4.0), and
+#' `catboost` (>= 1.2).
 #'
 #' @param envname Name of the Python virtual environment. Default is `"r-mlpp"`.
 #' @param method Method passed to [reticulate::py_install()], e.g. `"auto"`,

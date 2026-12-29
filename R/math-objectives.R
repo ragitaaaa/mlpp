@@ -67,9 +67,10 @@
       !(length(measure) == length(y) || length(measure) == 1L) ||
       anyNA(measure) ||
       any(!is.finite(measure)) ||
-      any(measure <= 0)) {
+      any(measure < 0) ||
+      sum(measure) <= 0) {
       stop(
-        "`measure` must be a positive finite numeric vector with the same length as `y` (or length 1), an `owin`, or a `linnet`.",
+        "`measure` must be a non-negative finite numeric vector with positive sum and the same length as `y` (or length 1), an `owin`, or a `linnet`.",
         call. = FALSE
       )
     }

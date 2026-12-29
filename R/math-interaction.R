@@ -28,17 +28,34 @@
 #'   and `exact = FALSE`. Default is `1000L`.
 #'
 #' @details
-#' For planar data (`data$type == "planar"`), estimates the inhomogeneous Ripley's
-#' K-function via [spatstat.explore::Kinhom()] at distance `rmax` and computes
+#' For planar data (`data$type == "planar"`), under a second-order
+#' intensity-reweighted stationary (SOIRS) spatial point process assumption with
+#' negligible correlation beyond distance `rmax`, estimates the inhomogeneous
+#' Ripley's K-function via [spatstat.explore::Kinhom()] at distance `rmax` and
+#' computes the global spatial interaction integral
 #' \deqn{A = \hat{K}_{\mathrm{inhom}}(r_{\max}) - \pi r_{\max}^2,}
-#' recycled across all quadrature points in `data`.
+#' recycled across all quadrature points in `data`. Note that border or
+#' translation edge corrections assume boundary-corrected stationarity of the
+#' pair correlation (`"isotropic"` falls back to `"translate"` on pixel-mask
+#' windows).
 #'
 #' For linear network data (`data$type == "network"`), estimates the pair
 #' correlation \eqn{\hat{g}(r)} on `[0, rmax]` using [spatstat.linnet::linearpcf()]
 #' when `lambda = NULL` or [spatstat.linnet::linearpcfinhom()] when `lambda` is
-#' provided, sets \eqn{g(r) = 1} for \eqn{r > r_{\max}}, and evaluates the
+#' provided (using Ang's geometrically corrected estimator when `correction = "Ang"`),
+#' truncates \eqn{g(r) = 1} for \eqn{r > r_{\max}}, and evaluates the
 #' location-specific integral at every quadrature point \eqn{u \in \mathcal{L}}:
 #' \deqn{A(u) = \int_{\mathcal{L}} [g(d_{\mathcal{L}}(u, s)) - 1]\, d\ell(s).}
+#'
+#' Iteratively weighted objectives (`"iterative_poisson"`, `"iterative_logistic"`)
+#' assume \eqn{1 + \lambda_i A_i > 0}: globally inadmissible inputs where all
+#' observations satisfy \eqn{1 + \lambda_i A_i \le 0} at the initial baseline are
+#' rejected by [fit_gbpp()], while isolated local fluctuations are safeguarded by
+#' the `1e-4` denominator floor during tree updates. Admissible negative
+#' integrals correspond to moderate inhibition/regularity satisfying
+#' \eqn{A_i > -1/\lambda_i}. Also records the estimation specification in
+#' `data$metadata$interaction_spec` so [cv_mlpp()] can recompute training-only
+#' interaction integrals when `lambda = NULL`.
 #'
 #' @return The modified [mlpp_data] object with `interaction_integral` attached.
 #'
@@ -131,6 +148,14 @@ attach_interaction <- function(
       correction = correction
     )
     data$interaction_integral <- rep(A_val, length.out = length(data$y))
+    data$metadata$interaction_spec <- list(
+      rmax = rmax,
+      correction = if (is.null(correction)) "translate" else correction,
+      nr = nr,
+      exact = exact,
+      nd = nd,
+      has_lambda = !is.null(lambda)
+    )
     .check_data(data)
     return(data)
   }
@@ -180,6 +205,14 @@ attach_interaction <- function(
   }
 
   data$interaction_integral <- A_vec
+  data$metadata$interaction_spec <- list(
+    rmax = rmax,
+    correction = if (is.null(correction)) "Ang" else correction,
+    nr = nr,
+    exact = exact,
+    nd = nd,
+    has_lambda = !is.null(lambda)
+  )
   .check_data(data)
   data
 }
