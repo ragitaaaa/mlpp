@@ -106,7 +106,7 @@ test_that("Factor level subsets, unseen levels, and swapped columns are consiste
   }
 })
 
-test_that("Vector baseline prevents silent recycling in predict, explain_mlpp, and works in cv_mlpp", {
+test_that("Vector baseline requires explicit alignment in predict and explain_mlpp, and works in cv_mlpp", {
   skip_if_no_python("xgboost")
 
   set.seed(808)
@@ -121,25 +121,25 @@ test_that("Vector baseline prevents silent recycling in predict, explain_mlpp, a
   bl_vec <- stats::rnorm(n, mean = -1.0, sd = 0.2)
 
   fit <- fit_gbpp(dat, engine = "xgboost", objective = "poisson", n_trees = 5L, baseline = bl_vec)
-  expect_length(predict(fit, dat$X, type = "link"), n)
+  expect_error(predict(fit, dat$X, type = "link"), "observation-specific vector")
+  expect_error(predict(fit, dat$X[1:5, , drop = FALSE], type = "link"), "observation-specific vector")
   expect_length(predict(fit, dat$X[1:5, , drop = FALSE], type = "raw"), 5L)
-  expect_error(predict(fit, dat$X[1:5, , drop = FALSE], type = "link"), "cannot be recycled")
 
-  dat_small <- mlpp_data(
-    X = dat$X[1:10, , drop = FALSE],
-    y = dat$y[1:10],
-    locations = dat$locations[1:10, , drop = FALSE],
-    quadrature_weight = rep(0.1, 10),
-    type = "planar"
-  )
-  expect_error(explain_mlpp(fit, dat_small, background = "all"), "observation-specific `baseline` vector")
+  p_orig <- predict(fit, dat$X, type = "link", baseline = bl_vec)
+  idx <- rev(seq_len(n))
+  p_rev <- predict(fit, dat$X[idx, , drop = FALSE], type = "link", baseline = bl_vec[idx])
+  expect_equal(p_rev, p_orig[idx], tolerance = 1e-12)
+
+  expect_error(explain_mlpp(fit, dat, subset = "all"), "observation-specific vector")
+  ex_bl <- explain_mlpp(fit, dat, subset = "all", baseline = bl_vec)
+  expect_lt(max(abs(rowSums(ex_bl$shap) + ex_bl$bias - p_orig)), 1e-5)
 
   cv_bl <- cv_mlpp(dat, engine = "xgboost", objective = "poisson", n_trees = 5L, folds = 3L, seed = 11L, baseline = bl_vec)
   expect_s3_class(cv_bl, "mlpp_cv")
   expect_true(is.finite(cv_bl$metrics$loglik_mean))
 })
 
-test_that("Models survive saveRDS/readRDS and save_mlpp/load_mlpp across fresh R sessions", {
+test_that("Models survive saveRDS/readRDS and save_mlpp/load_mlpp across a fresh R session", {
   skip_if_no_python(c("xgboost", "lightgbm", "catboost"))
 
   set.seed(707)
@@ -152,59 +152,81 @@ test_that("Models survive saveRDS/readRDS and save_mlpp/load_mlpp across fresh R
     quadrature_weight = stats::runif(n, 0.5, 1.5),
     type = "planar"
   )
-
-  rscript_exe <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
-  skip_if_not(file.exists(rscript_exe), "Rscript binary not found.")
-
-  pkg_root <- normalizePath(testthat::test_path("../.."), winslash = "/")
   new_x <- dat$X[1:6, , drop = FALSE]
   rds_x <- tempfile(fileext = ".rds")
   saveRDS(new_x, rds_x)
-  on.exit(unlink(rds_x), add = TRUE)
 
+  dat_ic <- dat
+  dat_ic$X <- data.frame(const = rep(1.0, n))
+  m_ic <- fit_gbpp(dat_ic, engine = "xgboost", objective = "poisson", n_trees = 4L)
+  pred_ic <- predict(m_ic, dat_ic$X[1:4, , drop = FALSE], type = "link")
+  f_ic <- tempfile(fileext = ".rds")
+  save_mlpp(m_ic, f_ic)
+
+  files_to_clean <- c(rds_x, f_ic)
+  script_lines <- c(
+    sprintf('Sys.setenv(MLPP_PYTHON = "%s")', normalizePath(reticulate::py_config()$python, winslash = "/")),
+    sprintf('nx <- readRDS("%s")', normalizePath(rds_x, winslash = "/")),
+    sprintf('m_ic <- load_mlpp("%s")', normalizePath(f_ic, winslash = "/")),
+    'p_ic <- predict(m_ic, data.frame(const = rep(1.0, 4L)), type = "link")',
+    'cat(sprintf("IC=%s\\n", paste(p_ic, collapse=",")))'
+  )
+
+  expected <- list(IC = pred_ic)
   for (eng in c("xgboost", "lightgbm", "catboost")) {
     fit <- fit_gbpp(dat, engine = eng, objective = "poisson", n_trees = 10L, learning_rate = 0.1, max_depth = 2L)
-    pred_orig <- predict(fit, new_x, type = "link")
+    expected[[paste0(eng, "_P1")]] <- predict(fit, new_x, type = "link")
+    expected[[paste0(eng, "_P2")]] <- expected[[paste0(eng, "_P1")]]
+    expected[[paste0(eng, "_SHAP")]] <- expected[[paste0(eng, "_P1")]]
 
     f_rds <- tempfile(fileext = ".rds")
     f_bundle <- tempfile(fileext = ".rds")
-    f_script <- tempfile(fileext = ".R")
-    on.exit(unlink(c(f_rds, f_bundle, f_script)), add = TRUE)
-
+    files_to_clean <- c(files_to_clean, f_rds, f_bundle)
     saveRDS(fit, f_rds)
     save_mlpp(fit, f_bundle)
 
-    use_pkgload <- file.exists(file.path(pkg_root, "DESCRIPTION"))
-    load_stmt <- if (use_pkgload) {
-      c(sprintf('setwd("%s")', pkg_root), 'pkgload::load_all(quiet = TRUE)')
-    } else {
-      c(sprintf('.libPaths(c("%s", .libPaths()))', paste(.libPaths(), collapse = '", "')), 'library(mlpp)')
-    }
-
     script_lines <- c(
-      load_stmt,
-      sprintf('Sys.setenv(MLPP_PYTHON = "%s")', reticulate::py_config()$python),
-      sprintf('nx <- readRDS("%s")', normalizePath(rds_x, winslash = "/")),
-      sprintf('m1 <- readRDS("%s")', normalizePath(f_rds, winslash = "/")),
-      sprintf('m2 <- load_mlpp("%s")', normalizePath(f_bundle, winslash = "/")),
-      'p1 <- predict(m1, nx, type = "link")',
-      'p2 <- predict(m2, nx, type = "link")',
-      's1 <- mlpp:::.get_shap(m1, nx)',
-      'cat(sprintf("P1=%s\\nP2=%s\\nSHAP=%s\\n", paste(p1, collapse=","), paste(p2, collapse=","), paste(rowSums(s1$shap)+s1$bias, collapse=",")))'
+      script_lines,
+      sprintf('m1_%s <- readRDS("%s")', eng, normalizePath(f_rds, winslash = "/")),
+      sprintf('m2_%s <- load_mlpp("%s")', eng, normalizePath(f_bundle, winslash = "/")),
+      sprintf('p1_%s <- predict(m1_%s, nx, type = "link")', eng, eng),
+      sprintf('p2_%s <- predict(m2_%s, nx, type = "link")', eng, eng),
+      sprintf('s1_%s <- mlpp:::.get_shap(m1_%s, nx)', eng, eng),
+      sprintf(
+        'cat(sprintf("%s_P1=%%s\\n%s_P2=%%s\\n%s_SHAP=%%s\\n", paste(p1_%s, collapse=","), paste(p2_%s, collapse=","), paste(rowSums(s1_%s$shap)+s1_%s$bias, collapse=",")))',
+        eng, eng, eng, eng, eng, eng, eng
+      )
     )
-    writeLines(script_lines, f_script)
+  }
 
-    out <- system2(rscript_exe, args = shQuote(f_script), stdout = TRUE, stderr = TRUE)
-    status <- attr(out, "status")
-    expect_true(is.null(status) || status == 0L, info = paste(out, collapse = "\n"))
+  # Major #5: save_mlpp() refreshes payload after native CatBoost mutation
+  m_cb_mut <- fit_gbpp(dat, engine = "catboost", objective = "poisson", n_trees = 5L)
+  p_before <- predict(m_cb_mut, new_x, type = "link")
+  m_cb_mut$set_scale_and_bias(1.0, 2.5)
+  p_mut <- predict(m_cb_mut, new_x, type = "link")
+  expect_equal(p_mut, p_before + 2.5, tolerance = 1e-6)
+  f_mut <- tempfile(fileext = ".rds")
+  files_to_clean <- c(files_to_clean, f_mut)
+  save_mlpp(m_cb_mut, f_mut)
+  expected[["cb_mut"]] <- p_mut
+  script_lines <- c(
+    script_lines,
+    sprintf('m_mut <- load_mlpp("%s")', normalizePath(f_mut, winslash = "/")),
+    'cat(sprintf("cb_mut=%s\\n", paste(predict(m_mut, nx, type = "link"), collapse=",")))'
+  )
 
-    parse_line <- function(prefix) {
-      hit <- grep(paste0("^", prefix, "="), out, value = TRUE)
-      as.numeric(strsplit(sub(paste0("^", prefix, "="), "", hit[1]), ",")[[1]])
-    }
-    expect_equal(parse_line("P1"), pred_orig, tolerance = 1e-5, info = eng)
-    expect_equal(parse_line("P2"), pred_orig, tolerance = 1e-5, info = eng)
-    expect_equal(parse_line("SHAP"), pred_orig, tolerance = 1e-5, info = eng)
+  on.exit(unlink(files_to_clean), add = TRUE)
+
+  res <- run_mlpp_rscript(script_lines)
+  expect_equal(res$status, 0L, info = paste(res$output, collapse = "\n"))
+
+  parse_line <- function(prefix) {
+    hit <- grep(paste0("^", prefix, "="), res$output, value = TRUE)
+    expect_length(hit, 1L)
+    as.numeric(strsplit(sub(paste0("^", prefix, "="), "", hit[1L]), ",")[[1L]])
+  }
+  for (nm in names(expected)) {
+    expect_equal(parse_line(nm), expected[[nm]], tolerance = 1e-5, info = nm)
   }
 })
 
@@ -322,4 +344,54 @@ test_that("Concise 12-function public NAMESPACE holds and weights/interactions r
     expect_gt(stats::cor(p_il, x1), 0.4)
     expect_gt(max(abs(p_wp - p0)), 0.05)
   }
+})
+
+test_that("Pre-CRAN regressions: LightGBM logistic splits, A <= 0 rejection, constant covariates, and training-only CV", {
+  skip_if_not_installed("spatstat.random")
+  skip_if_not_installed("spatstat.explore")
+  skip_if_no_python(c("xgboost", "lightgbm", "catboost"))
+
+  set.seed(2026)
+  W <- spatstat.geom::square(1)
+  covs <- list(
+    x = spatstat.geom::as.im(function(x, y) x, W = W),
+    y = spatstat.geom::as.im(function(x, y) y, W = W)
+  )
+  pts <- spatstat.random::rpoispp(function(x, y) 120 * exp(1.5 * (x - 0.5)), win = W)
+  d_pois <- prepare_mlpp(pts, covariates = covs, nd = 16L, objective = "poisson")
+  d_pois$interaction_integral <- rep(0, length(d_pois$y))
+  d_log <- prepare_mlpp(pts, covariates = covs, nd = 16L, objective = "logistic")
+  d_log$interaction_integral <- rep(0, length(d_log$y))
+
+  # Zero-interaction Poisson equivalence & non-degenerate LightGBM logistic fit
+  m_lgb_p1 <- fit_gbpp(d_pois, engine = "lightgbm", objective = "poisson", n_trees = 15L, max_depth = 3L)
+  m_lgb_p2 <- fit_gbpp(d_pois, engine = "lightgbm", objective = "iterative_poisson", n_trees = 15L, max_depth = 3L)
+  expect_equal(predict(m_lgb_p1, d_pois$X), predict(m_lgb_p2, d_pois$X), tolerance = 1e-10)
+
+  m_lgb_log <- fit_gbpp(d_log, engine = "lightgbm", objective = "logistic", n_trees = 15L, max_depth = 3L)
+  p_lgb_log <- predict(m_lgb_log, d_log$X, type = "intensity")
+  expect_gt(diff(range(p_lgb_log)), 1e-2)
+
+  # Admissibility guard for negative interaction_integral (1 + lambda0 * A <= 0)
+  d_bad <- d_pois
+  d_bad$interaction_integral <- rep(-10, length(d_bad$y))
+  for (eng in c("xgboost", "lightgbm", "catboost")) {
+    expect_error(fit_gbpp(d_bad, engine = eng, objective = "iterative_poisson", n_trees = 5L), "Inadmissible")
+  }
+
+  # Constant-only covariates recover exact homogeneous Poisson intensity across all 3 engines
+  d_const <- d_pois
+  d_const$X <- data.frame(constant = rep(1, nrow(d_const$X)))
+  expected_const <- sum(d_const$y) / spatstat.geom::area(W)
+  for (eng in c("xgboost", "lightgbm", "catboost")) {
+    m_c <- fit_gbpp(d_const, engine = eng, objective = "poisson", n_trees = 10L)
+    expect_equal(predict(m_c, d_const$X, type = "intensity"), rep(expected_const, nrow(d_const$X)), tolerance = 1e-8)
+    ex_c <- explain_mlpp(m_c, d_const, subset = "events")
+    expect_lt(max(abs(rowSums(ex_c$shap) + ex_c$bias - log(expected_const))), 1e-8)
+  }
+
+  # Training-only interaction recomputation inside cv_mlpp
+  d_int <- attach_interaction(d_pois, rmax = 0.15)
+  cv_int <- cv_mlpp(d_int, engine = "xgboost", objective = "iterative_poisson", n_trees = 5L, folds = 3L, seed = 99L)
+  expect_true(is.finite(cv_int$metrics$loglik_mean))
 })

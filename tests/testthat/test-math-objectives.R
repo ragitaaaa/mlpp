@@ -2,10 +2,15 @@ test_that("dummy intensity helper extracts rho and computes m / |domain| across 
   skip_if_not_installed("spatstat.random")
   skip_if_not_installed("spatstat.data")
 
+  set.seed(201)
   W <- spatstat.geom::owin(c(0, 2), c(0, 3)) # area = 6
   y <- c(rep(1, 10), rep(0, 30))
   expect_equal(mlpp:::.dummy_intensity(y, W), 30 / 6)
   expect_equal(mlpp:::.dummy_intensity(y, rep(6 / 40, 40)), 30 / 6)
+  expect_equal(mlpp:::.dummy_intensity(c(1, 1, 0, 0), measure = c(0, 0, 0.5, 0.5)), 2.0)
+
+  expect_error(mlpp:::.dummy_intensity(c(1, 0), measure = c(-0.1, 1.0)), "non-negative")
+  expect_error(mlpp:::.dummy_intensity(c(1, 0), measure = c(0, 0)), "positive sum")
 
   data(simplenet, package = "spatstat.data")
   len <- spatstat.geom::volume(simplenet)
@@ -33,6 +38,9 @@ test_that("iterative Poisson and Logistic weight helper matches formulas", {
 
   expect_true(all(is.finite(mlpp:::.iter_weight(c(-100, 0, 100), c(1, 1, 1)))))
   expect_error(mlpp:::.iter_weight(log(2), -1), "weight is undefined")
+  expect_equal(mlpp:::.iter_weight(log(2), -1, clamp = TRUE), 1.0)
+  expect_error(mlpp:::.iter_weight(c(0, 1), c(0.1)), "same length")
+  expect_error(mlpp:::.iter_weight(c(0, 1), c(0.1, 0.2), delta = c(0, 1)), "positive finite")
 
   pred <- log(c(1, 2, 4))
   delta <- c(1, 2, 4)
@@ -91,6 +99,9 @@ test_that(".ref_deriv matches exact derivatives across all 6 objectives", {
   expect_equal(res_il$weight, w_il, tolerance = 1e-12)
   expect_equal(res_il$gradient, w_il * (pi_il - dat$y), tolerance = 1e-12)
   expect_equal(res_il$hessian, w_il * pi_il * (1 - pi_il), tolerance = 1e-12)
+
+  expect_error(mlpp:::.ref_deriv(dat, c(0, 1), objective = "poisson"), "one value per observation")
+  expect_error(mlpp:::.ref_deriv(dat, c(0, 0, Inf, 0), objective = "poisson"), "finite numeric")
 })
 
 test_that("attached interaction integral supports iterative XGBoost fits", {
@@ -98,6 +109,7 @@ test_that("attached interaction integral supports iterative XGBoost fits", {
   skip_if_not_installed("spatstat.data")
   skip_if_no_python("xgboost")
 
+  set.seed(202)
   data(lansing, package = "spatstat.data")
   n <- 20L
   dat <- mlpp_data(

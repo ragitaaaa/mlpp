@@ -1,7 +1,6 @@
-# Helper fixtures for mlpp testthat suite
+# Helper fixtures and shared utilities for mlpp testthat suite
 
-make_small_mlpp_data <- function(n = 8L) {
-  set.seed(42)
+make_small_mlpp_data <- function() {
   X <- matrix(
     c(
       0.0, 0.0,
@@ -17,6 +16,7 @@ make_small_mlpp_data <- function(n = 8L) {
     byrow = TRUE
   )
   colnames(X) <- c("feat1", "feat2")
+  n <- nrow(X)
 
   mlpp_data(
     X = X,
@@ -31,19 +31,10 @@ make_small_mlpp_data <- function(n = 8L) {
   )
 }
 
-make_small_planar_fixture <- function(n = 20L) {
-  set.seed(42)
-  win <- spatstat.geom::owin(c(0, 1), c(0, 1))
-  X <- spatstat.random::runifpoint(n, win = win)
-  cov1 <- spatstat.geom::as.im(function(x, y) x + y, W = win, dimyx = c(20, 20))
-  cov2 <- spatstat.geom::as.im(function(x, y) x^2 + y^2, W = win, dimyx = c(20, 20))
-  list(
-    point_pattern = X,
-    covariates = list(elev = cov1, grad = cov2)
-  )
-}
-
-make_network_integration_fixture <- function(n = 8L) {
+make_network_integration_fixture <- function(n = 8L, seed = 42L) {
+  if (!is.null(seed)) {
+    set.seed(seed)
+  }
   simplenet <- spatstat.data::simplenet
 
   point_pattern <- spatstat.linnet::runiflpp(
@@ -71,6 +62,58 @@ make_network_integration_fixture <- function(n = 8L) {
       x_sum = covariate_1,
       x2_y2 = covariate_2
     )
+  )
+}
+
+with_null_pdf <- function(expr) {
+  grDevices::pdf(file = NULL)
+  on.exit(
+    if (grDevices::dev.cur() > 1L) grDevices::dev.off(),
+    add = TRUE
+  )
+  force(expr)
+}
+
+mlpp_subprocess_load_lines <- function() {
+  pkg_root <- normalizePath(testthat::test_path("../.."), winslash = "/")
+  desc_path <- file.path(pkg_root, "DESCRIPTION")
+  has_source_r <- dir.exists(file.path(pkg_root, "R")) &&
+    length(list.files(file.path(pkg_root, "R"), pattern = "\\.[Rr]$")) > 0L
+  is_built <- file.exists(desc_path) &&
+    !is.na(read.dcf(desc_path, fields = "Built")[1L, 1L]) &&
+    nzchar(read.dcf(desc_path, fields = "Built")[1L, 1L])
+  if (has_source_r && !is_built) {
+    sprintf('pkgload::load_all("%s", quiet = TRUE)', pkg_root)
+  } else {
+    libs <- normalizePath(.libPaths(), winslash = "/", mustWork = FALSE)
+    c(
+      sprintf('.libPaths(c("%s", .libPaths()))', paste(libs, collapse = '", "')),
+      "library(mlpp)"
+    )
+  }
+}
+
+run_mlpp_rscript <- function(lines, unset_py_env = FALSE) {
+  rscript_exe <- file.path(
+    R.home("bin"),
+    if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript"
+  )
+  testthat::skip_if_not(file.exists(rscript_exe), "Rscript binary not found.")
+
+  prefix <- if (isTRUE(unset_py_env)) {
+    'Sys.unsetenv(c("MLPP_PYTHON", "GBPP_PYTHON", "RETICULATE_PYTHON"))'
+  } else {
+    character(0)
+  }
+  f_scr <- tempfile(fileext = ".R")
+  on.exit(unlink(f_scr), add = TRUE)
+  writeLines(c(prefix, mlpp_subprocess_load_lines(), lines), f_scr)
+
+  out <- system2(rscript_exe, args = shQuote(f_scr), stdout = TRUE, stderr = TRUE)
+  status <- attr(out, "status")
+  list(
+    output = out,
+    status = if (is.null(status)) 0L else as.integer(status)
   )
 }
 

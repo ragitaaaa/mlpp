@@ -26,15 +26,15 @@ test_that(".get_shap and explain_mlpp satisfy exact additivity across all 3 back
       verbose = FALSE
     )
 
-    ex_q <- explain_mlpp(fit, dat, background = "quadrature")
+    ex_q <- explain_mlpp(fit, dat, subset = "quadrature")
     expect_s3_class(ex_q, "mlpp_explanation")
     link_q <- predict(fit, ex_q$data, type = "link")
     expect_lt(max(abs(rowSums(ex_q$shap) + ex_q$bias - link_q)), 1e-5, label = eng)
 
-    ex_e <- explain_mlpp(fit, dat, background = "events")
+    ex_e <- explain_mlpp(fit, dat, subset = "events")
     expect_equal(nrow(ex_e$shap), sum(dat$y == 1))
 
-    ex_a <- explain_mlpp(fit, dat, background = "all")
+    ex_a <- explain_mlpp(fit, dat, subset = "all")
     expect_equal(nrow(ex_a$shap), nrow(dat$X))
   }
 
@@ -72,18 +72,31 @@ test_that("explain_mlpp preserves subsetted vector-baseline TreeSHAP additivity"
     idx_q <- which(dat$y == 0)
     idx_e <- which(dat$y == 1)
 
-    ex_q <- explain_mlpp(fit, dat, background = "quadrature")
-    ex_e <- explain_mlpp(fit, dat, background = "events")
+    expect_error(explain_mlpp(fit, dat, subset = "quadrature"), "observation-specific vector")
+
+    ex_q <- explain_mlpp(fit, dat, subset = "quadrature", baseline = bl_vec)
+    ex_e <- explain_mlpp(fit, dat, subset = "events", baseline = bl_vec)
 
     expected_q <- predict(fit, dat$X[idx_q, , drop = FALSE], type = "raw") + bl_vec[idx_q]
     expected_e <- predict(fit, dat$X[idx_e, , drop = FALSE], type = "raw") + bl_vec[idx_e]
 
     expect_lt(max(abs(rowSums(ex_q$shap) + ex_q$bias - expected_q)), 1e-5)
     expect_lt(max(abs(rowSums(ex_e$shap) + ex_e$bias - expected_e)), 1e-5)
+
+    # Subset-length baseline accepted; wrong-length baseline rejected
+    ex_esub <- explain_mlpp(fit, dat, subset = "events", baseline = bl_vec[idx_e])
+    expect_lt(max(abs(rowSums(ex_esub$shap) + ex_esub$bias - expected_e)), 1e-5)
+    expect_error(explain_mlpp(fit, dat, subset = "events", baseline = c(0, 1)), "matching `data`")
   }
+
+  # Empty subset error on 0-event data
+  dat_no_ev <- dat
+  dat_no_ev$y <- rep(0, nrow(dat$X))
+  fit_ref <- fit_gbpp(dat, engine = "xgboost", n_trees = 2L)
+  expect_error(explain_mlpp(fit_ref, dat_no_ev, subset = "events"), "No points found")
 })
 
-test_that("plot.mlpp_explanation renders importance, numeric dependence, and categorical boxplots", {
+test_that("plot.mlpp_explanation renders importance, numeric/matrix/low-cardinality dependence, and categorical boxplots", {
   exp_demo <- structure(
     list(
       shap = matrix(
@@ -102,15 +115,21 @@ test_that("plot.mlpp_explanation renders importance, numeric dependence, and cat
     class = "mlpp_explanation"
   )
 
-  tmp_pdf <- tempfile(fileext = ".pdf")
-  grDevices::pdf(tmp_pdf)
-  on.exit({
-    if (grDevices::dev.cur() > 1L) grDevices::dev.off()
-    unlink(tmp_pdf)
-  }, add = TRUE)
+  # Matrix-backed explanation with low-cardinality numeric feature (<= 5 unique values)
+  exp_mat <- structure(
+    list(
+      shap = matrix(c(0.1, -0.1, 0.2, -0.2, 0.05), ncol = 1, dimnames = list(NULL, "x")),
+      bias = rep(0.0, 5),
+      data = matrix(c(1, 2, 2, 3, 3), ncol = 1, dimnames = list(NULL, "x"))
+    ),
+    class = "mlpp_explanation"
+  )
 
-  expect_identical(plot(exp_demo, type = "importance"), exp_demo)
-  expect_identical(plot(exp_demo, type = "dependence"), exp_demo)
-  expect_identical(plot(exp_demo, type = "dependence", feature = "grp"), exp_demo)
-  expect_error(plot(exp_demo, type = "dependence", feature = "missing_col"), "not found")
+  with_null_pdf({
+    expect_identical(plot(exp_demo, type = "importance"), exp_demo)
+    expect_identical(plot(exp_demo, type = "dependence"), exp_demo)
+    expect_identical(plot(exp_demo, type = "dependence", feature = "grp"), exp_demo)
+    expect_identical(plot(exp_mat, type = "dependence", feature = "x"), exp_mat)
+    expect_error(plot(exp_demo, type = "dependence", feature = "missing_col"), "not found")
+  })
 })

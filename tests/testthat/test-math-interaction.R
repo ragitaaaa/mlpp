@@ -26,10 +26,20 @@ test_that("planar interaction integral estimator computes K(rmax) - pi * rmax^2"
 
 test_that("network interaction integral helpers integrate over linnet cleanly", {
   skip_if_not_installed("spatstat.data")
+  set.seed(301)
   data(simplenet, package = "spatstat.data")
 
   locations <- spatstat.linnet::runiflpp(n = 4, L = simplenet)
   net_len <- spatstat.geom::volume(simplenet)
+
+  expect_identical(
+    mlpp:::.net_integral(locations[integer(0)], simplenet, function(d) rep(1, length(d))),
+    numeric(0)
+  )
+  expect_identical(
+    mlpp:::.est_interaction(locations, rmax = 0.1, locations = locations[integer(0)]),
+    numeric(0)
+  )
 
   res_exact <- mlpp:::.net_integral(
     locations = locations,
@@ -62,6 +72,7 @@ test_that("attach_interaction auto-dispatches for planar and network data and de
   skip_if_not_installed("spatstat.explore")
   skip_if_not_installed("spatstat.data")
   skip_if_not_installed("spatstat.linnet")
+  set.seed(302)
   data(lansing, package = "spatstat.data")
 
   # Planar via explicit point_pattern

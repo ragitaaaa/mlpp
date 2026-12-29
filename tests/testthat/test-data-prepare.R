@@ -10,6 +10,7 @@ test_that("prepare_mlpp prepares planar Berman-Turner and logistic data cleanly"
   expect_identical(colnames(dat_bei$X), "elevation")
   expect_true(all(is.finite(dat_bei$X$elevation)))
 
+  set.seed(101)
   W <- spatstat.geom::owin(c(0, 1), c(0, 1))
   pp <- spatstat.random::runifpoint(10, win = W)
 
@@ -55,6 +56,12 @@ test_that("prepare_mlpp validates planar inputs", {
   expect_error(prepare_mlpp(pp, covariates = list(a = im_small), nd = 5L), "cover")
   expect_error(prepare_mlpp(pp, covariates = list(a = im_na), nd = 5L), "cover|missing")
   expect_error(prepare_mlpp(pp, nd = 0L), "positive integer")
+
+  # Length-1 imlist covariate is automatically unwrapped
+  iml1 <- spatstat.geom::as.imlist(list(im_ok))
+  dat_iml <- prepare_mlpp(pp, covariates = list(x = iml1), nd = 5L)
+  expect_identical(colnames(dat_iml$X), "x")
+  expect_true(all(is.finite(dat_iml$X$x)))
 })
 
 test_that("prepare_mlpp prepares linear network data and preserves segment topology", {
@@ -75,6 +82,7 @@ test_that("prepare_mlpp prepares linear network data and preserves segment topol
   expect_identical(names(out_im$X), "xy_sum")
   expect_true(all(is.finite(out_im$X$xy_sum)))
 
+  set.seed(102)
   data(simplenet, package = "spatstat.data")
   pts <- spatstat.linnet::runiflpp(8, L = simplenet)
   fac_im <- spatstat.linnet::as.linim(
@@ -114,6 +122,7 @@ test_that("prepare_mlpp converts pre-built planar and network quad schemes", {
   skip_if_not_installed("spatstat.random")
   skip_if_not_installed("spatstat.data")
 
+  set.seed(103)
   W <- spatstat.geom::square(1)
   pp <- spatstat.random::runifpoint(10, win = W)
 
@@ -125,6 +134,17 @@ test_that("prepare_mlpp converts pre-built planar and network quad schemes", {
   expect_true(inherits(dat_bt$window, "owin"))
   expect_null(dat_bt$dummy_intensity)
 
+  # Passing data frame via `covariates` acts as X fallback for quad schemes
+  dat_fb <- prepare_mlpp(Q_bt, covariates = X_bt, objective = "poisson")
+  expect_identical(dat_fb$X, X_bt)
+  expect_error(prepare_mlpp(Q_bt, objective = "poisson"), "data frame or matrix")
+  expect_error(prepare_mlpp(Q_bt, X = X_bt[-1, , drop = FALSE], objective = "poisson"), "one row")
+  expect_error(prepare_mlpp(Q_bt, X = X_bt, objective = "weighted_poisson"), "statistical_weight")
+  expect_error(
+    prepare_mlpp(Q_bt, X = X_bt, objective = "weighted_poisson", statistical_weight = 1:2),
+    "one value for each point"
+  )
+
   Q_log <- spatstat.geom::quadscheme.logi(pp, dummytype = "grid", nd = 8)
   X_log <- data.frame(x1 = seq_along(spatstat.geom::is.data(Q_log)))
   dat_log <- prepare_mlpp(Q_log, X_log, objective = "logistic", interaction_integral = 0.1)
@@ -135,7 +155,20 @@ test_that("prepare_mlpp converts pre-built planar and network quad schemes", {
   lp <- spatstat.linnet::runiflpp(12, L = simplenet)
   Ql <- spatstat.linnet::linequad(lp, nd = 8)
   Ul <- attr(Ql, "situ")
-  dat_ql <- prepare_mlpp(Ql, X = data.frame(cx = Ul$data$x), objective = "poisson")
+  X_ql <- data.frame(cx = Ul$data$x)
+  dat_ql <- prepare_mlpp(Ql, X = X_ql, objective = "poisson")
   expect_identical(dat_ql$type, "network")
   expect_true(inherits(dat_ql$window, "linnet"))
+
+  # linequad lacks Q$param$rho; logistic & iterative_logistic compute deterministic proxy
+  dat_qlog <- prepare_mlpp(Ql, X = X_ql, objective = "logistic")
+  expect_true(all(is.finite(dat_qlog$dummy_intensity) & dat_qlog$dummy_intensity > 0))
+  expect_length(dat_qlog$dummy_intensity, length(dat_qlog$y))
+  dat_qilog <- prepare_mlpp(Ql, X = X_ql, objective = "iterative_logistic", interaction_integral = 0.01)
+  expect_true(all(is.finite(dat_qilog$dummy_intensity) & dat_qilog$dummy_intensity > 0))
+
+  skip_if_no_python("xgboost")
+  m_qlog <- fit_gbpp(dat_qlog, engine = "xgboost", objective = "logistic", n_trees = 4L)
+  p_qlog <- predict(m_qlog, dat_qlog$X, type = "intensity")
+  expect_true(all(is.finite(p_qlog) & p_qlog > 0))
 })

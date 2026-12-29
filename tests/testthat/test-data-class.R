@@ -93,6 +93,81 @@ test_that(".check_data enforces invariants and objective requirements", {
     ),
     "`interaction_integral` must have one value per observation"
   )
+
+  # Locations length mismatch
+  expect_error(
+    mlpp_data(
+      X = data.frame(x1 = c(1, 2, 3)),
+      y = c(1, 0, 0),
+      locations = data.frame(x = c(0, 1), y = c(0, 1))
+    ),
+    "same number of points"
+  )
+
+  # Zero-weight events allowed; all-zero quadrature_weight rejected
+  dat_zero_ev <- mlpp_data(
+    X = data.frame(x1 = c(1, 2, 3)),
+    y = c(1, 0, 0),
+    locations = data.frame(x = c(0, 0.5, 1), y = c(0, 0.5, 1)),
+    quadrature_weight = c(0, 0.5, 0.5)
+  )
+  expect_true(mlpp:::.check_data(dat_zero_ev, objective = "poisson"))
+  expect_error(
+    mlpp_data(
+      X = data.frame(x1 = c(1, 2, 3)),
+      y = c(1, 0, 0),
+      locations = data.frame(x = c(0, 0.5, 1), y = c(0, 0.5, 1)),
+      quadrature_weight = c(0, 0, 0)
+    ),
+    "positive total mass"
+  )
+
+  # Negative / all-zero statistical_weight, wrong lengths, non-finite interaction_integral
+  expect_error(
+    mlpp_data(
+      X = data.frame(x1 = c(1, 2)),
+      y = c(1, 0),
+      locations = data.frame(x = c(0, 1), y = c(0, 1)),
+      statistical_weight = c(-1, 2)
+    ),
+    "non-negative"
+  )
+  expect_error(
+    mlpp_data(
+      X = data.frame(x1 = c(1, 2)),
+      y = c(1, 0),
+      locations = data.frame(x = c(0, 1), y = c(0, 1)),
+      statistical_weight = c(0, 0)
+    ),
+    "positive sum"
+  )
+  expect_error(
+    mlpp_data(
+      X = data.frame(x1 = c(1, 2)),
+      y = c(1, 0),
+      locations = data.frame(x = c(0, 1), y = c(0, 1)),
+      quadrature_weight = c(0.5)
+    ),
+    "one value per observation"
+  )
+  expect_error(
+    mlpp_data(
+      X = data.frame(x1 = c(1, 2)),
+      y = c(1, 0),
+      locations = data.frame(x = c(0, 1), y = c(0, 1)),
+      dummy_intensity = c(1.0)
+    ),
+    "one value per observation"
+  )
+  expect_error(
+    mlpp_data(
+      X = data.frame(x1 = c(1, 2)),
+      y = c(1, 0),
+      locations = data.frame(x = c(0, 1), y = c(0, 1)),
+      interaction_integral = c(0.1, NA_real_)
+    ),
+    "finite values"
+  )
 })
 
 test_that("attach_weights attaches and validates statistical weights", {
