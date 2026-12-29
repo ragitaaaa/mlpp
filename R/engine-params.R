@@ -94,6 +94,7 @@
         subsample = subsample,
         colsample_bytree = colsample_bytree,
         seed = random_seed,
+        nthread = 1L,
         verbosity = if (verbose) 1L else 0L
       )
       utils::modifyList(base, up)
@@ -114,6 +115,11 @@
         up$random_seed <- NULL
       }
       eff_depth <- if (!is.null(up$max_depth)) as.integer(up$max_depth) else max_depth
+      default_leaves <- if (eff_depth > 0L) {
+        as.integer(min(2L^eff_depth, 131072L))
+      } else {
+        31L
+      }
       base <- list(
         learning_rate = learning_rate,
         max_depth = max_depth,
@@ -121,10 +127,11 @@
         bagging_freq = if (subsample < 1.0) 1L else 0L,
         feature_fraction = colsample_bytree,
         seed = random_seed,
+        num_threads = 1L,
         verbosity = if (verbose) 1L else -1L,
-        num_leaves = as.integer(min(2L^eff_depth, 131072L)),
+        num_leaves = default_leaves,
         min_data_in_leaf = 5L,
-        min_sum_hessian_in_leaf = 1.0
+        min_sum_hessian_in_leaf = 1e-3
       )
       utils::modifyList(base, up)
     },
@@ -146,11 +153,17 @@
       } else {
         subsample
       }
+      eff_bootstrap <- if (!is.null(up$bootstrap_type)) {
+        as.character(up$bootstrap_type)
+      } else if (eff_subsample < 1.0) {
+        "Bernoulli"
+      } else {
+        NULL
+      }
       base <- list(
         iterations = n_trees,
         learning_rate = learning_rate,
         depth = max_depth,
-        subsample = subsample,
         rsm = colsample_bytree,
         random_seed = random_seed,
         verbose = verbose,
@@ -159,6 +172,9 @@
         one_hot_max_size = 0L,
         allow_writing_files = FALSE
       )
+      if (!(!is.null(eff_bootstrap) && eff_bootstrap %in% c("No", "Bayesian"))) {
+        base$subsample <- subsample
+      }
       if (eff_subsample < 1.0 && is.null(up$bootstrap_type)) {
         base$bootstrap_type <- "Bernoulli"
       }

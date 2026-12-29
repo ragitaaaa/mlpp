@@ -21,7 +21,7 @@
       call. = FALSE
     )
   }
-  .init_python()
+  .check_py_pkg("catboost")
 
   catboost <- reticulate::import("catboost", delay_load = FALSE)
   feature_names <- colnames(data$X)
@@ -73,6 +73,9 @@
   )
 
   bl <- .init_baseline(data, objective, baseline)
+  if (objective %in% c("iterative_poisson", "iterative_logistic")) {
+    .check_iter_admissible(bl$vec, data$interaction_integral)
+  }
   base_vec <- if (!is.null(bl$vec)) bl$vec else rep(0.0, nrow(X))
 
   if (is.null(params$allow_writing_files)) {
@@ -101,19 +104,27 @@
     if (!is.null(params$subsample) && as.numeric(params$subsample) < 1.0) {
       warning(
         "CatBoost `iterative_*` objectives require full-batch evaluation; ",
-        "overriding `subsample` to 1.0.",
+        "overriding `subsample` and `bootstrap_type` to `'No'`.",
         call. = FALSE
       )
-      params$subsample <- 1.0
-      params$bootstrap_type <- NULL
+    } else if (!is.null(params$bootstrap_type) &&
+      !identical(as.character(params$bootstrap_type), "No")) {
+      warning(
+        "CatBoost `iterative_*` objectives require full-batch evaluation; ",
+        "overriding `bootstrap_type` to `'No'`.",
+        call. = FALSE
+      )
     }
+    params$bootstrap_type <- "No"
+    params$subsample <- NULL
 
     py_objective <- .make_obj(
       engine = "catboost",
       objective = objective,
       v = data$quadrature_weight,
       delta = data$dummy_intensity,
-      A = data$interaction_integral
+      A = data$interaction_integral,
+      init_eta = as.numeric(base_vec)
     )
 
     train_pool <- catboost$Pool(

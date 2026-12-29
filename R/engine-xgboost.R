@@ -2,7 +2,7 @@
 # mlpp - XGBoost Backend Engine
 # ============================================================
 
-#' Construct an XGBoost DMatrix
+#' Construct an XGBoost DMatrix (with native categorical support)
 #'
 #' @keywords internal
 #' @noRd
@@ -13,6 +13,7 @@
   factor_levels = NULL,
   feature_names = NULL
 ) {
+  .check_py_pkg("xgboost")
   xgb <- reticulate::import("xgboost", delay_load = FALSE)
 
   X_enc <- .encode_X(
@@ -22,9 +23,42 @@
     engine = "xgboost"
   )
 
-  X_matrix <- as.matrix(X_enc)
-  col_names <- colnames(X_matrix)
   labels <- if (!is.null(y)) as.numeric(y) else NULL
+  has_factors <- is.data.frame(X_enc) && any(vapply(X_enc, is.factor, logical(1)))
+
+  if (has_factors) {
+    num_cols <- which(vapply(X_enc, is.numeric, logical(1)))
+    if (length(num_cols) > 0L && any(!is.finite(as.matrix(X_enc[, num_cols, drop = FALSE])))) {
+      stop("Numeric covariate columns must contain only finite values.", call. = FALSE)
+    }
+    fac_cols <- which(vapply(X_enc, is.factor, logical(1)))
+    for (j in fac_cols) {
+      if (anyNA(X_enc[[j]])) {
+        stop("Categorical covariate columns must not contain missing values.", call. = FALSE)
+      }
+    }
+
+    if (!is.null(base_margin)) {
+      base_margin <- as.numeric(base_margin)
+      if (length(base_margin) != nrow(X_enc)) {
+        stop("`base_margin` must have the same length as observations.", call. = FALSE)
+      }
+      base_margin <- reticulate::np_array(base_margin, dtype = "float64")
+    }
+
+    return(xgb$DMatrix(
+      data = reticulate::r_to_py(X_enc),
+      label = labels,
+      base_margin = base_margin,
+      enable_categorical = TRUE
+    ))
+  }
+
+  X_matrix <- as.matrix(X_enc)
+  if (!is.numeric(X_matrix) || any(!is.finite(X_matrix))) {
+    stop("Covariate values must be finite numbers.", call. = FALSE)
+  }
+  col_names <- colnames(X_matrix)
 
   if (!is.null(base_margin)) {
     base_margin <- as.numeric(base_margin)
@@ -69,7 +103,7 @@
       call. = FALSE
     )
   }
-  .init_python()
+  .check_py_pkg("xgboost")
 
   xgb <- reticulate::import("xgboost", delay_load = FALSE)
 
@@ -90,6 +124,9 @@
   feature_names <- colnames(data$X)
   factor_levels <- .factor_levels(data$X)
   bl <- .init_baseline(data, objective, baseline)
+  if (objective %in% c("iterative_poisson", "iterative_logistic")) {
+    .check_iter_admissible(bl$vec, data$interaction_integral)
+  }
   base_margin_vec <- if (bl$has_nonzero) bl$vec else NULL
 
   dtrain <- .xgb_dmatrix(

@@ -94,9 +94,12 @@ class LogisticLoss:
 class _BatchObjective:
     """Manage sequential observation slices supplied by CatBoost."""
 
-    def __init__(self, n_obs):
+    def __init__(self, n_obs, init_mean_w=1.0):
         self._n_obs = int(n_obs)
         self._offset = 0
+        init_mean_w = float(init_mean_w)
+        self._global_mean_w = init_mean_w if (math.isfinite(init_mean_w) and init_mean_w > 0.0) else 1.0
+        self._sweep_sum_w = 0.0
 
     def _next_batch(self, n):
         """Return the starting index of the next sequential CatBoost batch."""
@@ -122,15 +125,40 @@ class _BatchObjective:
         _check_length(values, self._n_obs, name)
         return values[start:start + n]
 
+    def _normalize_weights(self, w, start, n):
+        """Normalize iterative weights using the global sweep mean."""
+        if n == self._n_obs:
+            mean_w = float(np.mean(w))
+            self._global_mean_w = mean_w if (math.isfinite(mean_w) and mean_w > 0.0) else 1.0
+            self._sweep_sum_w = 0.0
+            return w / self._global_mean_w
+
+        if start == 0:
+            self._sweep_sum_w = 0.0
+        self._sweep_sum_w += float(np.sum(w))
+        scale = self._global_mean_w if (math.isfinite(self._global_mean_w) and self._global_mean_w > 0.0) else 1.0
+        if start + n == self._n_obs:
+            next_mean = self._sweep_sum_w / self._n_obs
+            if math.isfinite(next_mean) and next_mean > 0.0:
+                self._global_mean_w = next_mean
+        return w / scale
+
 
 class IterPoissonLoss(_BatchObjective):
     """Iteratively reweighted Poisson objective for CatBoost (`Plain` mode)."""
 
-    def __init__(self, v, A):
+    def __init__(self, v, A, init_eta=None):
         self.v = _as_float_array(v, "quadrature_weight")
         self.A = _as_float_array(A, "interaction_integral")
         _check_length(self.A, len(self.v), "interaction_integral")
-        super().__init__(len(self.v))
+        init_mean_w = 1.0
+        if init_eta is not None:
+            eta0 = np.clip(_as_float_array(init_eta, "init_eta"), _CLIP_MIN, _CLIP_MAX)
+            _check_length(eta0, len(self.v), "init_eta")
+            lam0 = np.exp(eta0)
+            w0 = 1.0 / np.maximum(_MIN_DENOM, 1.0 + lam0 * self.A)
+            init_mean_w = float(np.mean(w0))
+        super().__init__(len(self.v), init_mean_w=init_mean_w)
 
     def calc_ders_range(self, approxes, targets, weights):
         """Return (-gradient, -hessian) pairs with dynamic dependence weights."""
@@ -147,9 +175,7 @@ class IterPoissonLoss(_BatchObjective):
         eta = np.clip(approxes, _CLIP_MIN, _CLIP_MAX)
         lam = np.exp(eta)
         w = 1.0 / np.maximum(_MIN_DENOM, 1.0 + lam * A)
-        mean_w = np.mean(w)
-        if mean_w > 0.0:
-            w = w / mean_w
+        w = self._normalize_weights(w, start, n)
 
         gradient = cb_w * w * (v * lam - targets)
         hessian = cb_w * w * v * lam
@@ -159,7 +185,7 @@ class IterPoissonLoss(_BatchObjective):
 class IterLogisticLoss(_BatchObjective):
     """Iteratively reweighted logistic objective for CatBoost (`Plain` mode)."""
 
-    def __init__(self, delta, A):
+    def __init__(self, delta, A, init_eta=None):
         self.delta = _as_float_array(delta, "dummy_intensity")
         if np.any(self.delta <= 0.0):
             raise ValueError("dummy_intensity must be strictly positive.")
@@ -167,7 +193,14 @@ class IterLogisticLoss(_BatchObjective):
 
         self.A = _as_float_array(A, "interaction_integral")
         _check_length(self.A, len(self.delta), "interaction_integral")
-        super().__init__(len(self.delta))
+        init_mean_w = 1.0
+        if init_eta is not None:
+            eta0 = np.clip(_as_float_array(init_eta, "init_eta"), _CLIP_MIN, _CLIP_MAX)
+            _check_length(eta0, len(self.delta), "init_eta")
+            lam0 = np.exp(eta0)
+            w0 = (lam0 + self.delta) / (self.delta * np.maximum(_MIN_DENOM, 1.0 + lam0 * self.A))
+            init_mean_w = float(np.mean(w0))
+        super().__init__(len(self.delta), init_mean_w=init_mean_w)
 
     def calc_ders_range(self, approxes, targets, weights):
         """Return (-gradient, -hessian) pairs with dynamic dependence weights."""
@@ -185,9 +218,7 @@ class IterLogisticLoss(_BatchObjective):
         eta = np.clip(approxes, _CLIP_MIN, _CLIP_MAX)
         lam = np.exp(eta)
         w = (lam + delta) / (delta * np.maximum(_MIN_DENOM, 1.0 + lam * A))
-        mean_w = np.mean(w)
-        if mean_w > 0.0:
-            w = w / mean_w
+        w = self._normalize_weights(w, start, n)
 
         logit = np.clip(eta - log_delta, _CLIP_MIN, _CLIP_MAX)
         pi = 1.0 / (1.0 + np.exp(-logit))
@@ -197,14 +228,14 @@ class IterLogisticLoss(_BatchObjective):
         return list(zip((-gradient).tolist(), (-hessian).tolist()))
 
 
-def make_objective(objective, v=None, delta=None, w=None, A=None):
+def make_objective(objective, v=None, delta=None, w=None, A=None, init_eta=None):
     """Create a CatBoost custom objective instance."""
     if objective in ("poisson", "weighted_poisson"):
         return PoissonLoss()
     if objective in ("logistic", "weighted_logistic"):
         return LogisticLoss()
     if objective == "iterative_poisson":
-        return IterPoissonLoss(v=v, A=A)
+        return IterPoissonLoss(v=v, A=A, init_eta=init_eta)
     if objective == "iterative_logistic":
-        return IterLogisticLoss(delta=delta, A=A)
+        return IterLogisticLoss(delta=delta, A=A, init_eta=init_eta)
     raise ValueError(f"Unsupported objective: {objective}")

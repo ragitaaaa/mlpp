@@ -21,13 +21,16 @@
       call. = FALSE
     )
   }
-  .init_python()
+  .check_py_pkg("lightgbm")
 
   lgb <- reticulate::import("lightgbm", delay_load = FALSE)
 
   feature_names <- colnames(data$X)
   factor_levels <- .factor_levels(data$X)
   bl <- .init_baseline(data, objective, baseline)
+  if (objective %in% c("iterative_poisson", "iterative_logistic")) {
+    .check_iter_admissible(bl$vec, data$interaction_integral)
+  }
   init_score <- if (bl$has_nonzero) bl$vec else NULL
 
   if (nrow(data$X) < 20L) {
@@ -56,6 +59,10 @@
     feature_names = feature_names,
     engine = "lightgbm"
   )
+  X_mat <- as.matrix(X_data)
+  if (!is.numeric(X_mat) || any(!is.finite(X_mat))) {
+    stop("Covariate values in `data$X` must be finite and non-missing.", call. = FALSE)
+  }
 
   lgb_feat_names <- if (!is.null(feature_names)) {
     reticulate::r_to_py(as.list(feature_names))
@@ -63,10 +70,18 @@
     "auto"
   }
 
+  cat_idx <- if (!is.null(factor_levels) && !is.null(feature_names)) {
+    as.integer(which(feature_names %in% names(factor_levels)) - 1L)
+  } else {
+    integer(0)
+  }
+  lgb_cat_feats <- if (length(cat_idx) > 0L) as.list(cat_idx) else "auto"
+
   dtrain <- lgb$Dataset(
-    data = as.matrix(X_data),
+    data = X_mat,
     label = data$y,
     feature_name = lgb_feat_names,
+    categorical_feature = lgb_cat_feats,
     init_score = init_score,
     params = if (length(ds_params) > 0) ds_params else NULL
   )
@@ -115,6 +130,7 @@
     factor_levels = factor_levels,
     params = params_meta,
     n_trees = n_trees,
-    data = data
+    data = data,
+    extra_attrs = list(cat_features = if (length(cat_idx) > 0L) cat_idx else NULL)
   )
 }
